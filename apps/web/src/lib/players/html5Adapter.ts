@@ -36,9 +36,12 @@ export class Html5PlayerAdapter implements PlayerAdapter {
     this.#emit('ready');
   };
 
+  readonly #onPlay = (): void => {
+    this.#emit('play');
+  };
+
   readonly #onPlaying = (): void => {
     this.#emit('buffering', false);
-    this.#emit('play');
   };
 
   readonly #onPause = (): void => {
@@ -52,6 +55,11 @@ export class Html5PlayerAdapter implements PlayerAdapter {
   };
 
   readonly #onWaiting = (): void => {
+    this.#emit('buffering', true);
+  };
+
+  readonly #onStalled = (): void => {
+    if (this.#video.readyState >= 3) return;
     this.#emit('buffering', true);
   };
 
@@ -81,11 +89,12 @@ export class Html5PlayerAdapter implements PlayerAdapter {
     this.#video.preload = 'auto';
 
     this.#video.addEventListener('loadedmetadata', this.#onLoadedMetadata);
+    this.#video.addEventListener('play', this.#onPlay);
     this.#video.addEventListener('playing', this.#onPlaying);
     this.#video.addEventListener('pause', this.#onPause);
     this.#video.addEventListener('seeked', this.#onSeeked);
     this.#video.addEventListener('waiting', this.#onWaiting);
-    this.#video.addEventListener('stalled', this.#onWaiting);
+    this.#video.addEventListener('stalled', this.#onStalled);
     this.#video.addEventListener('canplay', this.#onCanPlay);
     this.#video.addEventListener('canplaythrough', this.#onCanPlay);
     this.#video.addEventListener('ended', this.#onEnded);
@@ -265,11 +274,12 @@ export class Html5PlayerAdapter implements PlayerAdapter {
     this.#destroyHls();
 
     this.#video.removeEventListener('loadedmetadata', this.#onLoadedMetadata);
+    this.#video.removeEventListener('play', this.#onPlay);
     this.#video.removeEventListener('playing', this.#onPlaying);
     this.#video.removeEventListener('pause', this.#onPause);
     this.#video.removeEventListener('seeked', this.#onSeeked);
     this.#video.removeEventListener('waiting', this.#onWaiting);
-    this.#video.removeEventListener('stalled', this.#onWaiting);
+    this.#video.removeEventListener('stalled', this.#onStalled);
     this.#video.removeEventListener('canplay', this.#onCanPlay);
     this.#video.removeEventListener('canplaythrough', this.#onCanPlay);
     this.#video.removeEventListener('ended', this.#onEnded);

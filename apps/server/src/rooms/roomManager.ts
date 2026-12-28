@@ -1,10 +1,11 @@
-import type {
-  Participant,
-  ParticipantStatus,
-  RoomMeta,
-  RoomState,
-  SyncCommand,
-  WaitingReasons,
+import {
+  computeTargetPosition,
+  type Participant,
+  type ParticipantStatus,
+  type RoomMeta,
+  type RoomState,
+  type SyncCommand,
+  type WaitingReasons,
 } from '@watch-together/shared';
 import type { RoomRepository } from './roomRepository.js';
 import {
@@ -67,6 +68,31 @@ export class RoomManager {
 
   constructor(private readonly repository: RoomRepository) {}
 
+  #pauseRoomState(
+    room: ActiveRoom,
+    nowMs: number,
+    advancePosition: boolean,
+  ): boolean {
+    if (!room.state.playing && room.state.waitingFor.length === 0) {
+      return false;
+    }
+
+    const anchorPositionSec = advancePosition
+      ? computeTargetPosition(room.state, nowMs)
+      : Math.max(0, room.state.anchorPositionSec);
+
+    room.state = {
+      ...room.state,
+      seq: room.state.seq + 1,
+      playing: false,
+      anchorPositionSec,
+      anchorServerMs: nowMs,
+      waitingFor: [],
+    };
+    this.repository.saveState(room.id, room.state, nowMs);
+    return true;
+  }
+
   #loadRoom(roomId: string): ActiveRoom | null {
     const cached = this.#rooms.get(roomId);
     if (cached) return cached;
@@ -81,6 +107,8 @@ export class RoomManager {
       state: stored.state,
       participants: new Map(),
     };
+    // Rooms loaded from SQLite must never resume in playing state after a restart.
+    this.#pauseRoomState(room, Date.now(), false);
     this.#rooms.set(roomId, room);
     return room;
   }
@@ -211,8 +239,13 @@ export class RoomManager {
       participant.connected = false;
       participant.watching = false;
       participant.waitingReasons = { buffering: false, ad: false, manual: false };
-      const waitingResult = this.#syncWaiting(room, nowMs);
-      stateChanged = waitingResult.changed;
+      if (this.#countConnected(room) === 0) {
+        // Freeze current position (respecting any active waitingFor) before clearing flags.
+        stateChanged = this.#pauseRoomState(room, nowMs, true);
+      } else {
+        const waitingResult = this.#syncWaiting(room, nowMs);
+        stateChanged = waitingResult.changed;
+      }
     }
 
     return {
@@ -220,6 +253,15 @@ export class RoomManager {
       stateChanged,
       state: room.state,
     };
+  }
+
+  pauseAllRooms(nowMs: number = Date.now()): void {
+    for (const room of this.#rooms.values()) {
+      for (const p of room.participants.values()) {
+        p.waitingReasons = { buffering: false, ad: false, manual: false };
+      }
+      this.#pauseRoomState(room, nowMs, true);
+    }
   }
 
   getParticipants(roomId: string): Participant[] {

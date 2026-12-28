@@ -64,7 +64,10 @@ export class SyncController {
   #lastForcedSeekMs = 0;
   #appliedRate = 1;
   #loadedSource: VideoSource | null = null;
-  #applyingPromise: Promise<void> = Promise.resolve();
+  #loadingSource: VideoSource | null = null;
+  #loadPromise: Promise<void> | null = null;
+  #applyGen = 0;
+  #destroyed = false;
 
   readonly #onVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -240,72 +243,137 @@ export class SyncController {
     }
   }
 
-  applyRoomState(state: RoomState): Promise<void> {
-    this.#state = state;
-    this.#applyingPromise = this.#applyingPromise.then(() =>
-      this.#applyStateInternal(state),
+  #shouldPlayState(state: RoomState | null): boolean {
+    return Boolean(
+      state &&
+        state.source &&
+        state.source.kind !== 'external' &&
+        this.#joinedPlayback &&
+        !this.#inAd &&
+        state.playing &&
+        state.waitingFor.length === 0,
     );
-    return this.#applyingPromise;
   }
 
-  async #applyStateInternal(state: RoomState): Promise<void> {
-    if (!state.source) {
+  applyRoomState(state: RoomState): Promise<void> {
+    this.#state = state;
+    const gen = ++this.#applyGen;
+    return this.#applyLatest(gen);
+  }
+
+  async #applyLatest(gen: number): Promise<void> {
+    if (this.#destroyed || gen !== this.#applyGen) return;
+
+    const state = this.#state;
+    if (!state || !state.source) {
       this.#loadedSource = null;
+      this.#loadingSource = null;
+      this.#loadPromise = null;
       this.#bufferingMonitor.reset();
       return;
     }
 
-    const sourceChanged = !sameSource(this.#loadedSource, state.source);
-    if (sourceChanged) {
-      this.#loadedSource = state.source;
-      this.#bufferingMonitor.reset();
-      this.#callbacks.onError(null);
-      this.#echoGuard.markProgrammatic('load');
-      try {
-        await this.#adapter.load(state.source);
-      } catch (err) {
-        this.#callbacks.onError({
-          code: 'LOAD_ERROR',
-          message:
-            err instanceof Error
-              ? err.message
-              : 'Не удалось загрузить видео.',
-        });
+    let sourceJustLoaded = false;
+    if (!sameSource(this.#loadedSource, state.source)) {
+      if (!sameSource(this.#loadingSource, state.source)) {
+        const sourceToLoad = state.source;
+        this.#loadingSource = sourceToLoad;
+        this.#bufferingMonitor.reset();
+        this.#callbacks.onError(null);
+        this.#echoGuard.markProgrammatic('load');
+        const loadPromise = this.#adapter.load(sourceToLoad);
+        this.#loadPromise = loadPromise;
+        try {
+          await loadPromise;
+        } catch (err) {
+          if (sameSource(this.#loadingSource, sourceToLoad)) {
+            this.#loadingSource = null;
+            this.#loadPromise = null;
+          }
+          if (!this.#destroyed && gen === this.#applyGen) {
+            this.#callbacks.onError({
+              code: 'LOAD_ERROR',
+              message:
+                err instanceof Error
+                  ? err.message
+                  : 'Не удалось загрузить видео.',
+            });
+          }
+          return;
+        }
+        if (this.#destroyed) return;
+        if (sameSource(this.#loadingSource, sourceToLoad)) {
+          this.#loadedSource = sourceToLoad;
+          this.#loadingSource = null;
+          this.#loadPromise = null;
+          sourceJustLoaded = true;
+        }
+      } else if (this.#loadPromise) {
+        try {
+          await this.#loadPromise;
+        } catch {
+          return;
+        }
+      }
+
+      if (this.#destroyed || gen !== this.#applyGen) return;
+      const latestAfterLoad = this.#state;
+      if (
+        !latestAfterLoad ||
+        !latestAfterLoad.source ||
+        !sameSource(this.#loadedSource, latestAfterLoad.source)
+      ) {
         return;
       }
     }
 
-    if (state.source.kind === 'external' || this.#inAd) {
+    const latest = this.#state;
+    if (!latest || !latest.source || latest.source.kind === 'external' || this.#inAd) {
       return;
     }
 
-    const targetSec = computeTargetPosition(state, this.#clockSync.serverNowMs());
+    const targetSec = computeTargetPosition(latest, this.#clockSync.serverNowMs());
     const currentSec = this.#adapter.getTime();
 
-    if (sourceChanged || Math.abs(targetSec - currentSec) > 0.35) {
+    if (sourceJustLoaded || Math.abs(targetSec - currentSec) > 0.35) {
       this.#lastForcedSeekMs = this.#nowFn();
       this.#echoGuard.markProgrammatic('seek', { targetSec });
       this.#echoGuard.runRemote(() => this.#adapter.seek(targetSec));
     }
 
-    if (this.#adapter.setRate && Math.abs(this.#appliedRate - state.rate) > 0.005) {
-      this.#appliedRate = state.rate;
-      this.#adapter.setRate(state.rate);
+    if (this.#adapter.setRate && Math.abs(this.#appliedRate - latest.rate) > 0.005) {
+      this.#appliedRate = latest.rate;
+      this.#adapter.setRate(latest.rate);
     }
 
-    const shouldPlay =
-      this.#joinedPlayback && state.playing && state.waitingFor.length === 0;
-
-    if (shouldPlay) {
+    if (this.#shouldPlayState(latest)) {
       this.#echoGuard.markProgrammatic('play');
-      try {
-        await this.#echoGuard.runRemote(() => this.#adapter.play());
-        this.#autoplayBlocked = false;
-        this.#callbacks.onAutoplayBlocked(false);
-      } catch {
-        this.#autoplayBlocked = true;
-        this.#callbacks.onAutoplayBlocked(true);
-      }
+      const playPromise = this.#echoGuard.runRemote(() => this.#adapter.play());
+      void playPromise.then(
+        () => {
+          if (this.#destroyed) return;
+          if (!this.#shouldPlayState(this.#state)) {
+            this.#echoGuard.markProgrammatic('pause');
+            this.#echoGuard.runRemote(() => this.#adapter.pause());
+            return;
+          }
+          if (gen === this.#applyGen) {
+            this.#autoplayBlocked = false;
+            this.#callbacks.onAutoplayBlocked(false);
+          }
+        },
+        (err: unknown) => {
+          if (this.#destroyed) return;
+          if (gen !== this.#applyGen || !this.#shouldPlayState(this.#state)) {
+            return;
+          }
+          if (err instanceof Error && err.name === 'AbortError') {
+            return;
+          }
+          this.#autoplayBlocked = true;
+          this.#callbacks.onAutoplayBlocked(true);
+        },
+      );
     } else {
       this.#echoGuard.markProgrammatic('pause');
       this.#echoGuard.runRemote(() => this.#adapter.pause());
@@ -362,6 +430,8 @@ export class SyncController {
   }
 
   destroy(): void {
+    this.#destroyed = true;
+    this.#applyGen += 1;
     if (this.#driftTimer !== null) {
       clearInterval(this.#driftTimer);
       this.#driftTimer = null;

@@ -81,6 +81,7 @@ export async function buildApp(config: ServerConfig) {
   }
 
   fastify.addHook('onClose', async () => {
+    manager.pauseAllRooms();
     io.close();
     db.close();
   });
