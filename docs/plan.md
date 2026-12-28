@@ -226,7 +226,7 @@
 
 ### Задача 5.3: Docker, Caddy и `README.md`
 - **Цель:** воспроизводимый деплой с HTTPS и полная инструкция на русском.
-- **Файлы:** `Dockerfile` (multi-stage `node:24-alpine`), `docker-compose.yml`, `Caddyfile` (`caddy:2.11.9-alpine`), `scripts/check-ports.sh`, `README.md`.
+- **Файлы:** `Dockerfile` (multi-stage `node:26-alpine`), `docker-compose.yml`, `Caddyfile` (`caddy:2.11.9-alpine`), `scripts/check-ports.sh`, `README.md`.
 - **Контракт:** перед деплоем обязательная проверка занятых портов и сервисов (`scripts/check-ports.sh`); существующие сервисы на сервере не трогать без разрешения пользователя. `volume` для SQLite и загруженных стикеров. HTTPS и WebSocket через Caddy. `README.md` на русском с инструкцией локального запуска, переменных окружения, деплоя, резервного копирования SQLite и атрибуцией Noto Animated Emoji (CC BY 4.0).
 - **Критерий готовности:** проверка `docker build` / `docker compose config` (если доступно в окружении), финальный прогон всех `typecheck`, `test`, `test:e2e`.
 

@@ -1,0 +1,31 @@
+import type { VideoSource } from '@watch-together/shared';
+
+export type PlayerError = {
+  code: string;
+  message: string;
+};
+
+export type PlayerEventMap = {
+  ready: () => void;
+  play: () => void;
+  pause: () => void;
+  seek: (timeSec: number) => void;
+  buffering: (isBuffering: boolean) => void;
+  ad: (isAd: boolean) => void;
+  ended: () => void;
+  error: (error: PlayerError) => void;
+};
+
+export type PlayerEventName = keyof PlayerEventMap;
+
+export interface PlayerAdapter {
+  load(source: VideoSource): Promise<void>;
+  play(): Promise<void>;
+  pause(): void;
+  seek(sec: number): void;
+  getTime(): number;
+  getDuration(): number;
+  setRate?(rate: number): void;
+  on<K extends PlayerEventName>(event: K, cb: PlayerEventMap[K]): () => void;
+  destroy(): void;
+}

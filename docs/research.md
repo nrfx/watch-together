@@ -14,13 +14,13 @@
 
 | Компонент | Версия / Статус на 28.12.2026 | Примечания | Источник |
 | --- | --- | --- | --- |
-| **Node.js 26** (Lithium) | **Active LTS** (с 28.10.2026, EOL 30.04.2029) | Текущая активная ветка LTS | [nodejs/Release schedule.json](https://github.com/nodejs/Release/blob/main/schedule.json) |
-| **Node.js 24** (Krypton) | **Maintenance LTS** (EOL 30.04.2028) | Рекомендуемый образ для Docker (`node:24-alpine`) | [nodejs/Release schedule.json](https://github.com/nodejs/Release/blob/main/schedule.json) |
-| **Node.js 22** (Jod) | **Maintenance LTS** (EOL 30.04.2027) | Установлен в текущей VM (`v22.23.5`) | [nodejs/Release schedule.json](https://github.com/nodejs/Release/blob/main/schedule.json) |
+| **Node.js 26** (Lithium) | **Active LTS** (с 28.10.2026, EOL 30.04.2029) | **Выбрана:** установлена в VM (`v26.15.1`) и используется в Docker (`node:26-alpine`) | [nodejs/Release schedule.json](https://github.com/nodejs/Release/blob/main/schedule.json) |
+| **Node.js 24** (Krypton) | **Maintenance LTS** (EOL 30.04.2028) | Не используется (выбран Node 26) | [nodejs/Release schedule.json](https://github.com/nodejs/Release/blob/main/schedule.json) |
+| **Node.js 22** (Jod) | **Maintenance LTS** (EOL 30.04.2027) | Не используется (EOL в апреле 2027 г.) | [nodejs/Release schedule.json](https://github.com/nodejs/Release/blob/main/schedule.json) |
 | **Node.js 20** (Iron) | **End of Life** (30.04.2026) | Не использовать | [nodejs/Release schedule.json](https://github.com/nodejs/Release/blob/main/schedule.json) |
-| **pnpm** | `12.31.0` (`engines.node: >=18`) | В текущей VM установлен `12.21.0` | npm registry |
+| **pnpm** | `12.31.0` (`engines.node: >=18`) | Установлен в VM (`12.31.0`) | npm registry |
 
-**Решение по Node.js:** указать `engines.node: ">=22.12.0"` для совместимости с локальной VM, а в продакшн Dockerfile использовать `node:24-alpine` (LTS до апреля 2028 г.).
+**Решение по Node.js:** указать `engines.node: ">=26"` во всех пакетах, использовать `v26.15.1` (Active LTS) в VM и `node:26-alpine` в продакшн Dockerfile.
 
 ### Пакеты npm
 
@@ -47,7 +47,7 @@
 | Backend | `@fastify/multipart` | `10.1.10` | Загрузка пользовательских стикеров до 512 КБ |
 | Общее | `socket.io` / `socket.io-client` | `4.8.4` | `engines.node: >=10.2.0` |
 | Общее | `zod` | `4.6.7` | **Zod v4 стабильна по умолчанию** ([npm](https://www.npmjs.com/package/zod), [docs](https://github.com/colinhacks/zod/blob/main/packages/docs/content/v4/index.mdx)) |
-| Backend | `better-sqlite3` | `13.2.0` | `engines.node: >=22`; с v13 перешёл на N-API (`node-addon-api@^8`) с предсобранными бинарниками внутри пакета для Node 22/24/26 и фиксом Alpine musl ([v13.0.0](https://github.com/WiseLibs/better-sqlite3/releases/tag/v13.0.0), [v13.2.0](https://github.com/WiseLibs/better-sqlite3/releases/tag/v13.2.0)) |
+| Backend | `better-sqlite3` | `13.2.0` | `engines.node: >=22`; проверен готовый N-API бинарник в `prebuilds/` (`linux-x64.node`, `linuxmusl-x64.node` и др.) на `node v26.15.1`, SQLite `3.54.1`, сборка через `node-gyp` не требуется ([v13.0.0](https://github.com/WiseLibs/better-sqlite3/releases/tag/v13.0.0), [v13.2.0](https://github.com/WiseLibs/better-sqlite3/releases/tag/v13.2.0)) |
 | Backend | `@types/better-sqlite3` | `9.6.0` | Типы TypeScript |
 | Backend | `file-type` | `22.4.0` | `engines.node: >=22`; проверка magic bytes загружаемых файлов |
 | Dev | `tsx` | `4.23.16` | Запуск TS-скриптов / dev-сервера |
