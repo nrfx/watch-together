@@ -191,3 +191,139 @@ test('enforces optional room password and maxParticipants limit (2)', async ({
   await ctxB.close();
   await ctxC.close();
 });
+
+test('keeps diagnostics off by default and collects full JSON report when ?debug=1 is enabled', async ({
+  browser,
+}) => {
+  const ctxNormal = await browser.newContext();
+  const pageNormal = await ctxNormal.newPage();
+  const errors: string[] = [];
+  pageNormal.on('pageerror', (err) => errors.push(`normal: ${err.message}`));
+
+  await pageNormal.goto('/');
+  await pageNormal.getByTestId('create-room-btn').click();
+  await pageNormal.waitForURL(/\/r\/[A-Za-z0-9_-]{16,}/);
+  const roomUrl = pageNormal.url();
+
+  await expect(pageNormal.getByTestId('sync-diagnostics-panel')).toHaveCount(0);
+  const hasGlobalInNormal = await pageNormal.evaluate(
+    () => typeof (window as unknown as Record<string, unknown>).__watchTogetherDiagnostics !== 'undefined',
+  );
+  expect(hasGlobalInNormal).toBe(false);
+  await ctxNormal.close();
+
+  const ctxDebug = await browser.newContext();
+  const pageDebug = await ctxDebug.newPage();
+  pageDebug.on('pageerror', (err) => errors.push(`debug: ${err.message}`));
+
+  await pageDebug.goto(`${roomUrl}?debug=1`);
+  await expect(pageDebug.getByTestId('sync-diagnostics-panel')).toBeVisible();
+
+  await pageDebug.getByTestId('load-test-video-btn').click();
+  await expect(pageDebug.getByTestId('join-playback-btn')).toBeVisible();
+  await expect
+    .poll(async () => (await getVideoState(pageDebug))?.readyState ?? 0)
+    .toBeGreaterThanOrEqual(1);
+
+  await pageDebug.getByTestId('join-playback-btn').click();
+  await pageDebug.getByTestId('toggle-play-btn').click();
+  await pageDebug.waitForFunction(() => {
+    const v = document.querySelector('video');
+    return Boolean(v && !v.paused);
+  });
+
+  // Play long enough for the 3-5s sliding-window effectiveRateEstimate to populate.
+  await pageDebug.waitForTimeout(4_300);
+
+  const report = await pageDebug.evaluate(() => {
+    const diag = (
+      window as unknown as {
+        __watchTogetherDiagnostics?: { exportReport: () => Record<string, unknown> };
+      }
+    ).__watchTogetherDiagnostics;
+    return diag ? diag.exportReport() : null;
+  });
+
+  expect(report).not.toBeNull();
+  const typedReport = report as {
+    schemaVersion: number;
+    milestones: Record<string, unknown>;
+    samples: Array<Record<string, unknown>>;
+    events: Array<{ type: string }>;
+  };
+
+  expect(typedReport.schemaVersion).toBe(1);
+  for (const milestone of [
+    'sessionStarted',
+    'firstSocketConnect',
+    'firstRoomJoinAck',
+    'firstClockSyncCompleted',
+    'firstRoomStateReceived',
+    'firstRoomStateWithSource',
+    'controllerCreated',
+    'joinedPlaybackClicked',
+    'firstPlayCommandApplied',
+    'firstPlayingEvent',
+    'firstVideoAdvance',
+  ]) {
+    expect(typedReport.milestones[milestone], `milestone ${milestone}`).not.toBeNull();
+  }
+
+  const samplesWithEffectiveRate = typedReport.samples.filter(
+    (s) => typeof s.effectiveRateEstimate === 'number',
+  );
+  expect(samplesWithEffectiveRate.length).toBeGreaterThan(0);
+  const lastEffective = samplesWithEffectiveRate[samplesWithEffectiveRate.length - 1];
+  expect(lastEffective?.effectiveRateEstimate as number).toBeGreaterThan(0.85);
+  expect(lastEffective?.effectiveRateEstimate as number).toBeLessThan(1.15);
+
+  for (const field of [
+    'targetSec',
+    'actualSec',
+    'driftSec',
+    'dateNowMs',
+    'perfNowMs',
+    'serverNowMs',
+    'offsetMs',
+    'minRttMs',
+    'currentRttMs',
+    'requestedRate',
+    'videoPlaybackRate',
+    'videoDefaultPlaybackRate',
+    'effectiveRateEstimate',
+    'readyState',
+    'networkState',
+    'paused',
+    'seeking',
+    'buffering',
+    'visibilityState',
+  ]) {
+    expect(field in (lastEffective ?? {}), `sample field ${field}`).toBe(true);
+  }
+
+  const eventTypes = new Set(typedReport.events.map((e) => e.type));
+  for (const expectedEvent of [
+    'media:play',
+    'media:playing',
+    'clock:ping',
+    'room:state_received',
+    'adapter:command',
+    'video:actual_start',
+  ]) {
+    expect(eventTypes.has(expectedEvent), `event ${expectedEvent}`).toBe(true);
+  }
+
+  // Verify collapsible details, raw JSON toggle, and copy button produce valid JSON.
+  await pageDebug.getByTestId('diag-toggle-details-btn').click();
+  await pageDebug.getByTestId('diag-toggle-raw-json-btn').click();
+  const rawJson = await pageDebug.getByTestId('diag-raw-json').inputValue();
+  const parsedRaw = JSON.parse(rawJson) as { schemaVersion: number };
+  expect(parsedRaw.schemaVersion).toBe(1);
+
+  await pageDebug.getByTestId('diag-copy-json-btn').click();
+  await expect(pageDebug.getByTestId('diag-copy-status')).toBeVisible();
+
+  expect(errors).toEqual([]);
+  await ctxDebug.close();
+});
+

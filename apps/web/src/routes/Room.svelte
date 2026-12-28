@@ -22,11 +22,16 @@
   } from '@watch-together/shared';
   import { fetchRoomMeta, verifyRoomPassword } from '../lib/api';
   import { Html5PlayerAdapter } from '../lib/players/html5Adapter';
-  import type { PlayerError } from '../lib/players/types';
+  import type { PlayerAdapter, PlayerError } from '../lib/players/types';
   import { loadProfile } from '../lib/profile';
+  import {
+    isDebugModeEnabled,
+    SyncDiagnostics,
+  } from '../lib/diagnostics/syncDiagnostics';
   import { createRoomSocket, type RoomSocket } from '../lib/socket/roomSocket';
   import { ClockSync } from '../lib/sync/clockSync';
   import { SyncController } from '../lib/sync/syncController';
+  import SyncDiagnosticsPanel from '../components/SyncDiagnosticsPanel.svelte';
   import VideoStage from '../components/VideoStage.svelte';
 
   type Props = {
@@ -64,8 +69,15 @@
 
   let socket: RoomSocket | null = null;
   let clockSync: ClockSync | null = null;
-  let adapter: Html5PlayerAdapter | null = null;
+  let adapter: PlayerAdapter | null = null;
   let controller: SyncController | null = null;
+
+  type DiagnosticsWindow = Window & {
+    __watchTogetherDiagnostics?: SyncDiagnostics;
+  };
+
+  const debugEnabled = isDebugModeEnabled();
+  let diagnostics = $state<SyncDiagnostics | null>(null);
 
   let waitingParticipants = $derived.by(() => {
     const ids = new Set(roomState?.waitingFor ?? []);
@@ -108,19 +120,27 @@
     adapter = null;
     clockSync?.stop();
     clockSync = null;
+    diagnostics?.detachMedia();
     socket?.disconnect();
     socket = null;
   }
 
   function ensurePlayerController(): void {
     if (!videoEl || !socket || !clockSync || controller) return;
-    adapter = new Html5PlayerAdapter(videoEl);
+    if (diagnostics) {
+      diagnostics.attachVideo(videoEl);
+      adapter = diagnostics.instrumentAdapter(new Html5PlayerAdapter(videoEl));
+    } else {
+      adapter = new Html5PlayerAdapter(videoEl);
+    }
     controller = new SyncController(
       adapter,
       clockSync,
       {
         sendCommand: (cmd) => {
+          diagnostics?.recordCommandSent(cmd);
           socket?.emit('sync:command', cmd, (res) => {
+            diagnostics?.recordCommandAck(cmd, res);
             if (!res.ok && res.state) {
               roomState = res.state;
               void controller?.applyRoomState(res.state);
@@ -128,26 +148,35 @@
           });
         },
         sendBuffering: (buffering) => {
+          diagnostics?.recordReportedBuffering(buffering);
           socket?.emit('sync:buffering', { buffering });
         },
         sendAd: (inAd) => {
+          diagnostics?.recordEvent('sync:ad_sent', { inAd });
           socket?.emit('sync:ad', { inAd });
         },
         requestState: () => {
+          diagnostics?.recordEvent('sync:request_state_sent');
           socket?.emit('sync:requestState');
         },
         onAutoplayBlocked: (blocked) => {
+          diagnostics?.recordAutoplayBlocked(blocked);
           autoplayBlocked = blocked;
         },
         onError: (err) => {
+          if (err) {
+            diagnostics?.recordPlayerError(err.code, err);
+          }
           playerError = err;
         },
         onTelemetry: (t) => {
+          diagnostics?.recordTelemetry(t);
           driftSec = t.driftSec;
           minRttMs = t.minRttMs;
         },
       },
     );
+    diagnostics?.recordControllerCreated();
     if (roomState) {
       void controller.applyRoomState(roomState);
     }
@@ -165,6 +194,7 @@
         password: pwd,
       },
       (ack) => {
+        diagnostics?.recordRoomJoinAck(ack);
         if (!ack.ok) {
           if (ack.code === 'WRONG_PASSWORD') {
             needsPassword = true;
@@ -182,7 +212,15 @@
         participants = ack.snapshot.participants;
         sourceInput = ack.snapshot.state.source?.url ?? '';
 
-        void clockSync?.syncNow().then(() => {
+        const syncStartPerf = diagnostics ? performance.now() : 0;
+        void clockSync?.syncNow().then((result) => {
+          if (diagnostics && result) {
+            diagnostics.recordClockSyncCompleted(
+              'room_join',
+              result,
+              performance.now() - syncStartPerf,
+            );
+          }
           clockSync?.startPeriodic();
           ensurePlayerController();
           if (roomState) {
@@ -199,31 +237,78 @@
   function connectSocket(pwd?: string): void {
     teardownRealtime();
     socket = createRoomSocket();
-    clockSync = new ClockSync(
-      (clientSentMs) =>
-        new Promise((resolve, reject) => {
-          if (!socket || !socket.connected) {
-            reject(new Error('Нет соединения'));
-            return;
-          }
-          const timer = setTimeout(() => reject(new Error('Таймаут ping')), 4_000);
-          socket.emit('sync:ping', { clientSentMs }, (res) => {
-            clearTimeout(timer);
-            resolve(res);
-          });
-        }),
-    );
+    const diag = diagnostics;
+    if (diag) {
+      clockSync = new ClockSync(
+        (clientSentMs) =>
+          new Promise((resolve, reject) => {
+            if (!socket || !socket.connected) {
+              reject(new Error('Нет соединения'));
+              return;
+            }
+            const perfStart = performance.now();
+            const timer = setTimeout(() => {
+              diag.recordPingTimeout(clientSentMs);
+              reject(new Error('Таймаут ping'));
+            }, 4_000);
+            socket.emit('sync:ping', { clientSentMs }, (res) => {
+              clearTimeout(timer);
+              const t1 = Date.now();
+              const rttDateMs = Math.max(0, t1 - clientSentMs);
+              const rttPerfMs = Math.max(0, performance.now() - perfStart);
+              diag.recordPing({
+                clientSentMs,
+                serverMs: res.serverMs,
+                rttDateMs,
+                rttPerfMs,
+                sampleOffsetMs: res.serverMs - (clientSentMs + rttDateMs / 2),
+              });
+              resolve(res);
+            });
+          }),
+        {
+          onUpdate: (offsetMs, nextMinRttMs) => {
+            diag.recordClockSyncUpdate(offsetMs, nextMinRttMs);
+          },
+        },
+      );
+      diag.attachClockSync(clockSync);
+    } else {
+      clockSync = new ClockSync(
+        (clientSentMs) =>
+          new Promise((resolve, reject) => {
+            if (!socket || !socket.connected) {
+              reject(new Error('Нет соединения'));
+              return;
+            }
+            const timer = setTimeout(() => reject(new Error('Таймаут ping')), 4_000);
+            socket.emit('sync:ping', { clientSentMs }, (res) => {
+              clearTimeout(timer);
+              resolve(res);
+            });
+          }),
+      );
+    }
 
     socket.on('connect', () => {
       connected = true;
+      diagnostics?.recordSocketConnect();
       joinSocketRoom(pwd ?? activePassword);
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason) => {
       connected = false;
+      diagnostics?.recordSocketDisconnect(reason);
     });
 
+    if (diag) {
+      socket.on('connect_error', (err) => {
+        diag.recordSocketError('connect_error', err.message);
+      });
+    }
+
     socket.on('room:state', (payload) => {
+      diagnostics?.recordRoomStateEvent(payload);
       roomState = payload.state;
       if (payload.reason === 'load' && payload.state.source) {
         sourceInput = payload.state.source.url;
@@ -245,6 +330,7 @@
     });
 
     socket.on('room:error', (err) => {
+      diagnostics?.recordSocketError(err.code, err.message);
       fatalError = err.message;
     });
   }
@@ -321,12 +407,14 @@
 
   async function handleJoinPlayback(): Promise<void> {
     ensurePlayerController();
+    diagnostics?.recordJoinPlaybackClicked();
     joinedPlayback = true;
     socket?.emit('participant:watching', { watching: true });
     await controller?.joinPlayback();
   }
 
   async function handleRetryPlay(): Promise<void> {
+    diagnostics?.recordEvent('user:retry_play');
     await controller?.retryPlay();
   }
 
@@ -347,10 +435,12 @@
   function handleToggleHold(): void {
     const next = !holding;
     holding = next;
+    diagnostics?.recordEvent('user:hold_toggled', { holding: next });
     socket?.emit('sync:hold', { holding: next });
   }
 
   function handleContinueWithoutWaiting(): void {
+    diagnostics?.recordEvent('user:continue_without_waiting');
     socket?.emit('sync:continueWithoutWaiting');
   }
 
@@ -373,11 +463,31 @@
   });
 
   onMount(() => {
+    if (debugEnabled) {
+      const diag = new SyncDiagnostics({
+        roomId,
+        clientId: profile.clientId,
+        clientName: profile.name,
+      });
+      diagnostics = diag;
+      if (typeof window !== 'undefined') {
+        (window as DiagnosticsWindow).__watchTogetherDiagnostics = diag;
+      }
+    }
     void initRoom();
   });
 
   onDestroy(() => {
     teardownRealtime();
+    if (diagnostics) {
+      diagnostics.destroy();
+      if (typeof window !== 'undefined') {
+        const win = window as DiagnosticsWindow;
+        if (win.__watchTogetherDiagnostics === diagnostics) {
+          delete win.__watchTogetherDiagnostics;
+        }
+      }
+    }
   });
 </script>
 
@@ -594,5 +704,9 @@
         <span>RTT: {Math.round(minRttMs)} мс</span>
       </div>
     </div>
+  {/if}
+
+  {#if diagnostics}
+    <SyncDiagnosticsPanel {diagnostics} />
   {/if}
 </div>

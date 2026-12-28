@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Home from './routes/Home.svelte';
   import Room from './routes/Room.svelte';
+  import { isDebugModeEnabled } from './lib/diagnostics/syncDiagnostics';
 
   function extractRoomId(pathname: string): string | null {
     const match = /^\/r\/([A-Za-z0-9_-]+)\/?$/.exec(pathname);
@@ -12,8 +13,11 @@
   let roomId = $derived(extractRoomId(currentPath));
 
   function navigate(path: string): void {
-    if (window.location.pathname === path) return;
-    window.history.pushState({}, '', path);
+    const target = isDebugModeEnabled(window.location.search)
+      ? `${path}?debug=1`
+      : path;
+    if (window.location.pathname + window.location.search === target) return;
+    window.history.pushState({}, '', target);
     currentPath = path;
   }
 
