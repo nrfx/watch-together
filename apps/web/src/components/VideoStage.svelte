@@ -3,7 +3,11 @@
   import type { Participant, VideoSourceKind } from '@watch-together/shared';
   import type { PlayerError } from '../lib/players/types';
 
+  import ReactionOverlay from '../lib/chat/ReactionOverlay.svelte';
+  import type { RoomSocket } from '../lib/socket/roomSocket';
+
   type Props = {
+    socket: RoomSocket | null;
     videoEl: HTMLVideoElement | null;
     embedEl: HTMLDivElement | null;
     sourceKind: VideoSourceKind | null;
@@ -21,6 +25,7 @@
   };
 
   let {
+    socket,
     videoEl = $bindable(),
     embedEl = $bindable(),
     sourceKind,
@@ -57,6 +62,7 @@
 
 <div class="flex flex-col gap-3 md:flex-row md:items-start">
   <div class="relative aspect-video w-full min-w-0 flex-1 overflow-hidden rounded-2xl border border-border bg-black">
+    <ReactionOverlay {socket} />
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       bind:this={videoEl}

@@ -1,3 +1,4 @@
+import type { RoomChat } from '../chat/chatHandlers.js';
 import type { Server, Socket } from 'socket.io';
 import {
   participantWatchingSchema,
@@ -21,6 +22,7 @@ type SocketData = {
 export function registerSocketHandlers(
   io: Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>,
   manager: RoomManager,
+  chat: RoomChat,
 ): void {
   io.on(
     'connection',
@@ -32,6 +34,7 @@ export function registerSocketHandlers(
         SocketData
       >,
     ) => {
+      const authorizeUpload = chat.bind(socket);
       socket.on('sync:ping', (payload, ack) => {
         const parsed = syncPingSchema.safeParse(payload);
         if (!parsed.success || typeof ack !== 'function') return;
@@ -78,11 +81,14 @@ export function registerSocketHandlers(
           }
         }
 
+        if (!socket.connected) return;
         // If this socket was previously in another room, clean it up cleanly.
-        if (socket.data.roomId && socket.data.clientId && socket.data.roomId !== roomId) {
+        if (socket.data.roomId && socket.data.clientId && (socket.data.roomId !== roomId || socket.data.clientId !== clientId)) {
           const prevRoomId = socket.data.roomId;
           const prev = manager.leaveSocket(prevRoomId, socket.data.clientId, socket.id);
+          authorizeUpload();
           await socket.leave(prevRoomId);
+          socket.data = {};
           io.to(prevRoomId).emit('room:participants', {
             participants: prev.participants,
           });
@@ -114,6 +120,7 @@ export function registerSocketHandlers(
         const serverNowMs = Date.now();
         ack({
           ok: true,
+          uploadToken: authorizeUpload(roomId),
           snapshot: {
             roomId,
             selfId: clientId,
@@ -179,6 +186,7 @@ export function registerSocketHandlers(
           actorId: clientId,
           reason: result.reason,
         });
+        chat.system(roomId, clientId, parsed.data);
         if (parsed.data.type === 'load') {
           io.to(roomId).emit('room:participants', {
             participants: manager.getParticipants(roomId),

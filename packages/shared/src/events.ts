@@ -1,3 +1,4 @@
+import type { ClientChatEvents, ServerChatEvents } from './chat.js';
 import type {
   Participant,
   RoomSnapshot,
@@ -23,7 +24,7 @@ export type RoomJoinPayload = {
 };
 
 export type RoomJoinAck =
-  | { ok: true; snapshot: RoomSnapshot }
+  | { ok: true; snapshot: RoomSnapshot; uploadToken: string }
   | {
       ok: false;
       code:
@@ -51,7 +52,7 @@ export type RoomStateEventPayload = {
   reason?: string;
 };
 
-export type ClientToServerEvents = {
+export type ClientToServerEvents = ClientChatEvents & {
   'sync:ping': (
     payload: SyncPingPayload,
     ack: (res: SyncPongResponse) => void,
@@ -72,7 +73,7 @@ export type ClientToServerEvents = {
   'participant:watching': (payload: { watching: boolean }) => void;
 };
 
-export type ServerToClientEvents = {
+export type ServerToClientEvents = ServerChatEvents & {
   'room:state': (payload: RoomStateEventPayload) => void;
   'room:participants': (payload: { participants: Participant[] }) => void;
   'room:error': (payload: { code: string; message: string }) => void;

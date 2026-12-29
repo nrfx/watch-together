@@ -32,6 +32,7 @@
   import { ClockSync } from '../lib/sync/clockSync';
   import { SyncController } from '../lib/sync/syncController';
   import SyncDiagnosticsPanel from '../components/SyncDiagnosticsPanel.svelte';
+  import ChatPanel from '../lib/chat/ChatPanel.svelte';
   import VideoStage from '../components/VideoStage.svelte';
 
   type Props = {
@@ -70,7 +71,8 @@
   let driftSec = $state(0);
   let minRttMs = $state(0);
 
-  let socket: RoomSocket | null = null;
+  let socket = $state.raw<RoomSocket | null>(null);
+  let uploadToken = $state('');
   let clockSync: ClockSync | null = null;
   let adapter: PlayerAdapter | null = null;
   let controller: SyncController | null = null;
@@ -228,6 +230,7 @@
         needsPassword = false;
         passwordError = '';
         fatalError = '';
+        uploadToken = ack.uploadToken;
         joinedRoom = true;
         roomState = ack.snapshot.state;
         participants = ack.snapshot.participants;
@@ -326,6 +329,7 @@
     });
 
     socket.on('disconnect', (reason) => {
+      uploadToken = '';
       connected = false;
       diagnostics?.recordSocketDisconnect(reason);
     });
@@ -528,7 +532,7 @@
   });
 </script>
 
-<div class="mx-auto flex min-h-dvh w-full max-w-5xl flex-col gap-4 px-3 py-4 sm:px-6">
+<div class="mx-auto flex min-h-dvh w-full max-w-[1344px] flex-col gap-4 px-3 py-4 sm:px-6">
   <header class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">
     <div class="flex items-center gap-2">
       <button
@@ -669,84 +673,92 @@
       <p role="alert" class="text-sm text-danger">{sourceError}</p>
     {/if}
 
-    <VideoStage
-      bind:videoEl
-      bind:embedEl
-      sourceKind={roomState?.source?.kind ?? null}
-      sourceUrl={roomState?.source?.url ?? null}
-      hasSource={roomState?.source !== null && roomState?.source !== undefined}
-      {joinedPlayback}
-      {autoplayBlocked}
-      playerUnresponsive={playerUnresponsive && !adblockHintDismissed}
-      {waitingParticipants}
-      error={playerError}
-      onJoinPlayback={handleJoinPlayback}
-      onRetryPlay={handleRetryPlay}
-      onContinueWithoutWaiting={handleContinueWithoutWaiting}
-      onDismissUnresponsiveHint={() => {
-        adblockHintDismissed = true;
-      }}
-    />
+    <div class="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_350px]">
+      <div class="flex min-w-0 flex-col gap-4">
+        <VideoStage
+          {socket}
+          bind:videoEl
+          bind:embedEl
+          sourceKind={roomState?.source?.kind ?? null}
+          sourceUrl={roomState?.source?.url ?? null}
+          hasSource={roomState?.source !== null && roomState?.source !== undefined}
+          {joinedPlayback}
+          {autoplayBlocked}
+          playerUnresponsive={playerUnresponsive && !adblockHintDismissed}
+          {waitingParticipants}
+          error={playerError}
+          onJoinPlayback={handleJoinPlayback}
+          onRetryPlay={handleRetryPlay}
+          onContinueWithoutWaiting={handleContinueWithoutWaiting}
+          onDismissUnresponsiveHint={() => {
+            adblockHintDismissed = true;
+          }}
+        />
 
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onclick={handleTogglePlay}
-          disabled={!roomState?.source || !joinedPlayback}
-          data-testid="toggle-play-btn"
-          class="flex min-h-11 items-center gap-2 rounded-xl bg-accent px-4 font-medium text-bg transition-colors hover:bg-accent-hover disabled:opacity-40"
-        >
-          {#if roomState?.playing}
-            <Pause size={18} />
-            Пауза
-          {:else}
-            <Play size={18} />
-            Воспроизвести
-          {/if}
-        </button>
-        <button
-          type="button"
-          onclick={() => handleSeekBy(-10)}
-          disabled={!roomState?.source || !joinedPlayback}
-          data-testid="seek-back-btn"
-          class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
-        >
-          <RotateCcw size={16} />
-          −10 с
-        </button>
-        <button
-          type="button"
-          onclick={() => handleSeekBy(10)}
-          disabled={!roomState?.source || !joinedPlayback}
-          data-testid="seek-forward-btn"
-          class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
-        >
-          <RotateCw size={16} />
-          +10 с
-        </button>
-        <button
-          type="button"
-          onclick={handleToggleHold}
-          disabled={!roomState?.source}
-          data-testid="hold-btn"
-          class="flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors disabled:opacity-40 {holding
-            ? 'border-accent bg-accent/20 text-accent'
-            : 'border-border bg-surface-2 text-ink hover:border-accent'}"
-        >
-          <Hand size={16} />
-          {holding ? 'Снять ожидание' : 'Подожди меня'}
-        </button>
-      </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onclick={handleTogglePlay}
+              disabled={!roomState?.source || !joinedPlayback}
+              data-testid="toggle-play-btn"
+              class="flex min-h-11 items-center gap-2 rounded-xl bg-accent px-4 font-medium text-bg transition-colors hover:bg-accent-hover disabled:opacity-40"
+            >
+              {#if roomState?.playing}
+                <Pause size={18} />
+                Пауза
+              {:else}
+                <Play size={18} />
+                Воспроизвести
+              {/if}
+            </button>
+            <button
+              type="button"
+              onclick={() => handleSeekBy(-10)}
+              disabled={!roomState?.source || !joinedPlayback}
+              data-testid="seek-back-btn"
+              class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
+            >
+              <RotateCcw size={16} />
+              −10 с
+            </button>
+            <button
+              type="button"
+              onclick={() => handleSeekBy(10)}
+              disabled={!roomState?.source || !joinedPlayback}
+              data-testid="seek-forward-btn"
+              class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
+            >
+              <RotateCw size={16} />
+              +10 с
+            </button>
+            <button
+              type="button"
+              onclick={handleToggleHold}
+              disabled={!roomState?.source}
+              data-testid="hold-btn"
+              class="flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors disabled:opacity-40 {holding
+                ? 'border-accent bg-accent/20 text-accent'
+                : 'border-border bg-surface-2 text-ink hover:border-accent'}"
+            >
+              <Hand size={16} />
+              {holding ? 'Снять ожидание' : 'Подожди меня'}
+            </button>
+          </div>
 
-      <div
-        class="flex items-center gap-3 text-xs text-muted tabular-nums"
-        data-testid="sync-debug"
-      >
-        <span>seq: {roomState?.seq ?? 0}</span>
-        <span>расхождение: {driftSec.toFixed(2)} с</span>
-        <span>RTT: {Math.round(minRttMs)} мс</span>
+          <div
+            class="flex items-center gap-3 text-xs text-muted tabular-nums"
+            data-testid="sync-debug"
+          >
+            <span>seq: {roomState?.seq ?? 0}</span>
+            <span>расхождение: {driftSec.toFixed(2)} с</span>
+            <span>RTT: {Math.round(minRttMs)} мс</span>
+          </div>
+        </div>
       </div>
+      {#if joinedRoom && socket}
+        <ChatPanel {socket} selfId={profile.clientId} {uploadToken} />
+      {/if}
     </div>
   {/if}
 
