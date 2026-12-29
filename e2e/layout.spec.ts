@@ -142,3 +142,70 @@ test('при просмотре панель скрывается и возвр�
   await page.mouse.move(405, 305);
   await expect(controls).toHaveCSS('opacity', '1');
 });
+
+test('YouTube в горизонтальном режиме занимает всю ширину, а кнопки остаются в безопасной зоне', async ({ page }) => {
+  // Exercise the real iframe layout without depending on the external player or a video stream.
+  await page.addInitScript(() => {
+    Object.defineProperty(document, 'fullscreenEnabled', { value: false });
+    type Options = {
+      width: string;
+      height: string;
+      events: { onReady: (event: { target: Player }) => void };
+    };
+    class Player {
+      frame = document.createElement('iframe');
+      constructor(slot: HTMLElement, options: Options) {
+        this.frame.width = options.width;
+        this.frame.height = options.height;
+        slot.replaceWith(this.frame);
+        queueMicrotask(() => options.events.onReady({ target: this }));
+      }
+      getIframe() { return this.frame; }
+      getDuration() { return 600; }
+      getCurrentTime() { return 0; }
+      getPlayerState() { return 2; }
+      pauseVideo() {}
+      playVideo() {}
+      seekTo() {}
+      destroy() { this.frame.remove(); }
+    }
+    Object.assign(window, { YT: { Player } });
+  });
+  await page.setViewportSize(portrait);
+  await page.goto('/');
+  await page.getByTestId('create-room-btn').click();
+  await expect(page.getByTestId('participant-self')).toBeVisible();
+  await page.getByTestId('source-url-input').fill('https://www.youtube.com/watch?v=M7lc1UVf-VE');
+  await page.getByTestId('load-source-btn').click();
+  await page.getByTestId('join-playback-btn').click();
+  const iframe = page.getByTestId('embed-container').locator('iframe');
+  const original = await iframe.elementHandle();
+  const theater = page.getByTestId('theater');
+  const fullscreen = page.getByTestId('fullscreen-btn');
+  await page.addStyleTag({ content: ':root { --safe-left: 59px; --safe-right: 59px; --safe-bottom: 21px; }' });
+  await page.setViewportSize({ width: 852, height: 310 });
+
+  async function checkFullscreen(height: number) {
+    await expect(theater).toHaveAttribute('data-overlay', 'true');
+    await expect.poll(() => iframe.boundingBox(), { timeout: 3000 }).toEqual({
+      x: 0, y: 0, width: 852, height: height - 21,
+    });
+    const bar = await page.getByRole('group', { name: 'Управление просмотром' }).boundingBox();
+    expect(bar!.x).toBeGreaterThanOrEqual(59);
+    expect(bar!.x + bar!.width).toBeLessThanOrEqual(852 - 59);
+  }
+
+  await checkFullscreen(310);
+  await fullscreen.click();
+  await expect(theater).toHaveAttribute('data-full', 'false');
+  expect((await iframe.boundingBox())!.width).toBeLessThan(852);
+  await fullscreen.click();
+  await checkFullscreen(310);
+  // Safari's toolbars can collapse without another orientation change.
+  await page.setViewportSize({ width: 852, height: 393 });
+  await checkFullscreen(393);
+  await page.getByTestId('toggle-chat-btn').click();
+  await expect(page.getByTestId('chat')).toBeInViewport();
+  expect((await iframe.boundingBox())!.x).toBe(0);
+  expect(await original!.evaluate(el => el.isConnected)).toBe(true);
+});

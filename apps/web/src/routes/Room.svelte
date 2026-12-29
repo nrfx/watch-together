@@ -617,7 +617,7 @@
       <button type="submit" data-testid="room-password-submit" class="action w-full">Войти в комнату</button>
     </form>
   {:else}
-    <div class="theater" bind:this={theater} data-testid="theater"
+    <div class="theater" bind:this={theater} data-testid="theater" data-source={roomState?.source?.kind}
       data-full={cinema.full} data-overlay={cinema.overlay} data-chat={cinema.chat}>
       <div class="screen">
         <form class="source" onsubmit={event => {
@@ -833,6 +833,17 @@
   [data-overlay=true] .controls {
     position: absolute; top: 0; left: 0; right: 0; z-index: 12;
     background: #08080be8; padding-block: 0;
+  }
+  /* Keep the YouTube iframe aligned with the viewport on landscape iPhones.
+     Inset the app controls independently of the embedded video. */
+  .theater[data-overlay=true][data-source=youtube] { padding-inline: 0; }
+  [data-overlay=true][data-source=youtube] .controls {
+    left: var(--safe-left); right: var(--safe-right);
+  }
+  [data-overlay=true][data-source=youtube] :global(.waiting),
+  [data-overlay=true][data-source=youtube] :global(.player-note) {
+    margin-inline: var(--safe-left) var(--safe-right);
+    max-width: calc(100% - var(--safe-left) - var(--safe-right));
   }
   [data-overlay=true][data-chat=true] .controls { display: none; }
   [data-overlay=true] .chat-dock {
