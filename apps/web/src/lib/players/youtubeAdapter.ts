@@ -511,17 +511,26 @@ export class YouTubePlayerAdapter implements PlayerAdapter {
     }
 
     if (state === YT_STATE.PAUSED) {
+      const prevState = this.#playerState;
       this.#syncPollClock(this.#now());
       this.#playerState = YT_STATE.PAUSED;
+      this.#setBuffering(false);
       if (this.#suppressNextPausedQuirk) {
         this.#suppressNextPausedQuirk = false;
-        this.#setBuffering(false);
         return;
       }
-      if (!this.#pendingPlay) {
-        this.#intendedPlaying = false;
+      if (this.#pendingPlay) {
+        return;
       }
-      this.#setBuffering(false);
+      this.#intendedPlaying = false;
+      if (
+        prevState === YT_STATE.UNSTARTED ||
+        prevState === YT_STATE.CUED ||
+        prevState === YT_STATE.PAUSED ||
+        prevState === YT_STATE.ENDED
+      ) {
+        return;
+      }
       this.#emit('pause');
       return;
     }

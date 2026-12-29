@@ -381,11 +381,16 @@ export class RutubePlayerAdapter implements PlayerAdapter {
           if (this.#inAd) {
             return;
           }
-          this.#intendedPlaying = false;
           if (this.#suppressGuardPause) {
             this.#suppressGuardPause = false;
+            this.#intendedPlaying = false;
             return;
           }
+          if (this.#pendingPlay) {
+            this.#state = nextState;
+            return;
+          }
+          this.#intendedPlaying = false;
           if (this.#state === 'ended' || this.#state === nextState) return;
           this.#state = nextState;
           this.#emit('pause');

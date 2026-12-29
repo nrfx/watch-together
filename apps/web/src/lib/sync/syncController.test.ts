@@ -927,3 +927,569 @@ describe('SyncController lead-compensated seek sync (0.3-0.5s play/seek delay mo
   });
 });
 
+describe('SyncController startup self-pause protection', () => {
+  it('suppresses startup pause while play() is pending and immediately after play() resolves at 0 advance (iPhone Rutube scenario)', async () => {
+    let now = 100_000;
+    const adapter = new DeferredFakeAdapter();
+    adapter.time = 0;
+    adapter.duration = 1_200;
+    const sentCommands: SyncCommand[] = [];
+    const autoplayEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: (cmd) => sentCommands.push(cmd),
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: (blocked) => autoplayEvents.push(blocked),
+        onError: () => {},
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const playingState: RoomState = {
+      seq: 28,
+      source: {
+        kind: 'rutube',
+        url: 'https://rutube.ru/video/0b4fecddb9a0673c3a80280c83616a55/',
+        embedUrl: 'https://rutube.ru/play/embed/0b4fecddb9a0673c3a80280c83616a55',
+        videoId: '0b4fecddb9a0673c3a80280c83616a55',
+        originalInput: 'https://rutube.ru/video/0b4fecddb9a0673c3a80280c83616a55/',
+      },
+      playing: true,
+      anchorPositionSec: 868,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+
+    await ctrl.applyRoomState(playingState);
+    // Match real iPhone log: user clicks Join >1.5s after load (load EchoGuard window expired).
+    now += 2_000;
+    playingState.anchorPositionSec = 868;
+    playingState.anchorServerMs = now;
+    await ctrl.joinPlayback();
+    await flushMicrotasks();
+
+    // 1. While play() is still pending (even past EchoGuard's 800ms play window), pause must NOT be sent.
+    adapter.emit('seek', 868.16);
+    adapter.time = 868.16;
+    now += 900;
+    adapter.emit('pause');
+    expect(sentCommands).toEqual([]);
+
+    // 2. Player emits play and resolves play() at 868.16, then immediately pauses with 0 advancement (past EchoGuard play window).
+    adapter.emit('play');
+    adapter.resolvePendingPlay();
+    await flushMicrotasks();
+
+    adapter.emit('pause');
+    expect(sentCommands).toEqual([]);
+    expect(autoplayEvents).toContain(true);
+
+    // 3. Later, user taps Play inside iframe -> autoplayBlocked clears and seeks to current room target (~872.90).
+    now += 4_000;
+    adapter.emit('play');
+    await flushMicrotasks();
+    expect(autoplayEvents.at(-1)).toBe(false);
+    expect(adapter.time).toBeCloseTo(872.9, 1);
+    expect(sentCommands).toEqual([]);
+
+    // 4. After playback genuinely advances, user pause MUST be forwarded to the room.
+    adapter.emit('play');
+    adapter.resolvePendingPlay();
+    await flushMicrotasks();
+    now += 2_000;
+    adapter.time += 2.0;
+    adapter.emit('pause');
+    expect(sentCommands).toEqual([
+      {
+        type: 'pause',
+        baseSeq: 28,
+        positionSec: adapter.time,
+      },
+    ]);
+
+    ctrl.destroy();
+  });
+
+  it('forwards genuine quick user pause after playback has actually advanced >= 0.6s', async () => {
+    let now = 200_000;
+    const adapter = new DeferredFakeAdapter();
+    adapter.time = 10;
+    adapter.duration = 300;
+    const sentCommands: SyncCommand[] = [];
+    const autoplayEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: (cmd) => sentCommands.push(cmd),
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: (blocked) => autoplayEvents.push(blocked),
+        onError: () => {},
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const loadedState: RoomState = {
+      seq: 4,
+      source,
+      playing: false,
+      anchorPositionSec: 10,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(loadedState);
+    now += 2_000; // Expire EchoGuard load window.
+    await ctrl.joinPlayback();
+
+    const playingState: RoomState = {
+      ...loadedState,
+      seq: 5,
+      playing: true,
+      anchorPositionSec: 10,
+      anchorServerMs: now,
+    };
+    void ctrl.applyRoomState(playingState);
+    await flushMicrotasks();
+
+    adapter.emit('play');
+    adapter.resolvePendingPlay();
+    await flushMicrotasks();
+
+    now += 850; // Past EchoGuard 800ms play window, still inside startup grace (1500ms).
+    adapter.time = 10.8;
+    adapter.emit('pause');
+
+    expect(sentCommands).toEqual([
+      {
+        type: 'pause',
+        baseSeq: 5,
+        positionSec: 10.8,
+      },
+    ]);
+    expect(autoplayEvents).not.toContain(true);
+
+    ctrl.destroy();
+  });
+
+  it('prevents startup self-pause bounce on delayed play() resolve even if EchoGuard pause window is absent', async () => {
+    let now = 300_000;
+    const adapter = new DeferredFakeAdapter();
+    adapter.time = 0;
+    adapter.duration = 600;
+    const sentCommands: SyncCommand[] = [];
+    const autoplayEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: (cmd) => sentCommands.push(cmd),
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: (blocked) => autoplayEvents.push(blocked),
+        onError: () => {},
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const loadedState: RoomState = {
+      seq: 11,
+      source,
+      playing: false,
+      anchorPositionSec: 120,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(loadedState);
+    now += 2_000; // Expire EchoGuard load window.
+    await ctrl.joinPlayback();
+
+    const playingState: RoomState = {
+      ...loadedState,
+      seq: 12,
+      playing: true,
+      anchorPositionSec: 120,
+      anchorServerMs: now,
+    };
+    void ctrl.applyRoomState(playingState);
+    await flushMicrotasks();
+
+    adapter.emit('seek', 120);
+    adapter.time = 120;
+    adapter.emit('play');
+    adapter.resolvePendingPlay();
+    await flushMicrotasks();
+
+    // 1.0s passes after resolve (past EchoGuard play window), still stuck at 120.1s (< 0.25s advance), then bounces to pause.
+    now += 1_000;
+    adapter.time = 120.1;
+    adapter.emit('pause');
+
+    expect(sentCommands).toEqual([]);
+    expect(autoplayEvents).toContain(true);
+
+    ctrl.destroy();
+  });
+});
+
+class ControllableStubAdapter implements PlayerAdapter {
+  time = 0;
+  duration = 300;
+  paused = true;
+  readyState = 4;
+  seeking = false;
+  ignorePause = false;
+  ignoreSeek = false;
+  #listeners = new Map<PlayerEventName, Set<Function>>();
+
+  async load(): Promise<void> {
+    this.time = 0;
+    this.paused = true;
+    this.readyState = 4;
+    this.emit('ready');
+  }
+
+  play(): Promise<void> {
+    this.paused = false;
+    return Promise.resolve();
+  }
+
+  pause(): void {
+    if (this.ignorePause) return;
+    this.paused = true;
+  }
+
+  seek(sec: number): void {
+    if (this.ignoreSeek) return;
+    this.time = sec;
+  }
+
+  getTime(): number {
+    return this.time;
+  }
+
+  getDuration(): number {
+    return this.duration;
+  }
+
+  getPlaybackState(): {
+    paused: boolean;
+    readyState: number;
+    playbackRate: number;
+    seeking: boolean;
+  } {
+    return {
+      paused: this.paused,
+      readyState: this.readyState,
+      playbackRate: 1,
+      seeking: this.seeking,
+    };
+  }
+
+  on<K extends PlayerEventName>(event: K, cb: PlayerEventMap[K]): () => void {
+    let set = this.#listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.#listeners.set(event, set);
+    }
+    set.add(cb);
+    return () => set.delete(cb);
+  }
+
+  emit<K extends PlayerEventName>(
+    event: K,
+    ...args: Parameters<PlayerEventMap[K]>
+  ): void {
+    for (const cb of this.#listeners.get(event) ?? []) {
+      cb(...args);
+    }
+  }
+
+  destroy(): void {
+    this.#listeners.clear();
+  }
+}
+
+describe('SyncController unresponsive player detection (adblock hint)', () => {
+  it('flags unresponsive when pause() is ignored and clears once player pauses', async () => {
+    let now = 10_000;
+    const adapter = new ControllableStubAdapter();
+    const unresponsiveEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onPlayerUnresponsive: (u) => unresponsiveEvents.push(u),
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const base: RoomState = {
+      seq: 1,
+      source,
+      playing: true,
+      anchorPositionSec: 10,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(base);
+    await ctrl.joinPlayback();
+    await flushMicrotasks();
+
+    adapter.time = 12;
+    adapter.paused = false;
+    adapter.ignorePause = true;
+
+    now += 2_000;
+    await ctrl.applyRoomState({
+      ...base,
+      seq: 2,
+      playing: false,
+      anchorPositionSec: 12,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+
+    // Advance 3000ms while video keeps playing and ignores pause().
+    now += 3_000;
+    adapter.time = 15;
+    ctrl.checkDriftNow();
+    expect(unresponsiveEvents).toContain(true);
+
+    // Once player actually pauses, clear the hint.
+    adapter.paused = true;
+    adapter.emit('pause');
+    expect(unresponsiveEvents.at(-1)).toBe(false);
+
+    ctrl.destroy();
+  });
+
+  it('flags unresponsive when playing seek() is ignored and clears on source switch', async () => {
+    let now = 20_000;
+    const adapter = new ControllableStubAdapter();
+    const unresponsiveEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onPlayerUnresponsive: (u) => unresponsiveEvents.push(u),
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const base: RoomState = {
+      seq: 1,
+      source,
+      playing: true,
+      anchorPositionSec: 1,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(base);
+    await ctrl.joinPlayback();
+    await flushMicrotasks();
+    adapter.time = 1;
+    adapter.paused = false;
+
+    // Room seeks from 1s to 12s, but adapter ignores seek() and keeps playing 1s -> 4.6s over 3600ms.
+    adapter.ignoreSeek = true;
+    await ctrl.applyRoomState({
+      ...base,
+      seq: 2,
+      playing: true,
+      anchorPositionSec: 12,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+
+    now += 3_600;
+    adapter.time = 4.6;
+    ctrl.checkDriftNow();
+    expect(unresponsiveEvents).toContain(true);
+
+    // Switching source clears unresponsive flag.
+    await ctrl.applyRoomState({
+      ...base,
+      seq: 3,
+      source: {
+        kind: 'html5',
+        url: '/other.mp4',
+        originalInput: '/other.mp4',
+      },
+      playing: false,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    expect(unresponsiveEvents.at(-1)).toBe(false);
+
+    ctrl.destroy();
+  });
+
+  it('flags unresponsive when paused seek() is ignored after joinPlayback and clears when seek lands', async () => {
+    let now = 30_000;
+    const adapter = new ControllableStubAdapter();
+    const unresponsiveEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onPlayerUnresponsive: (u) => unresponsiveEvents.push(u),
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const base: RoomState = {
+      seq: 1,
+      source,
+      playing: false,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(base);
+    await ctrl.joinPlayback();
+    await flushMicrotasks();
+
+    adapter.time = 0;
+    adapter.paused = true;
+    adapter.readyState = 4;
+    adapter.ignoreSeek = true;
+
+    await ctrl.applyRoomState({
+      ...base,
+      seq: 2,
+      playing: false,
+      anchorPositionSec: 25,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+
+    now += 4_100;
+    ctrl.checkDriftNow();
+    expect(unresponsiveEvents).toContain(true);
+
+    // Once seek finally lands, clear unresponsive flag.
+    adapter.time = 25;
+    adapter.emit('seek', 25);
+    expect(unresponsiveEvents.at(-1)).toBe(false);
+
+    ctrl.destroy();
+  });
+
+  it('produces zero false positives for working player, before joinPlayback, and during ads', async () => {
+    let now = 40_000;
+    const adapter = new ControllableStubAdapter();
+    const unresponsiveEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onPlayerUnresponsive: (u) => unresponsiveEvents.push(u),
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const base: RoomState = {
+      seq: 1,
+      source,
+      playing: false,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    // Before joinPlayback: ignored seek must NOT flag unresponsive.
+    adapter.ignoreSeek = true;
+    await ctrl.applyRoomState(base);
+    await ctrl.applyRoomState({ ...base, seq: 2, anchorPositionSec: 20, anchorServerMs: now });
+    now += 5_000;
+    ctrl.checkDriftNow();
+    expect(unresponsiveEvents).not.toContain(true);
+
+    // Working player after joinPlayback obeys seek and pause.
+    adapter.ignoreSeek = false;
+    adapter.ignorePause = false;
+    await ctrl.joinPlayback();
+    await ctrl.applyRoomState({
+      ...base,
+      seq: 3,
+      playing: true,
+      anchorPositionSec: 20,
+      anchorServerMs: now,
+    });
+    now += 2_000;
+    adapter.time = 22;
+    await ctrl.applyRoomState({
+      ...base,
+      seq: 4,
+      playing: false,
+      anchorPositionSec: 22,
+      anchorServerMs: now,
+    });
+    now += 4_500;
+    ctrl.checkDriftNow();
+    expect(unresponsiveEvents).not.toContain(true);
+
+    // During active ad: ignored pause/seek must NOT flag unresponsive.
+    adapter.ignorePause = true;
+    adapter.ignoreSeek = true;
+    adapter.paused = false;
+    adapter.emit('ad', true);
+    await ctrl.applyRoomState({
+      ...base,
+      seq: 5,
+      playing: false,
+      anchorPositionSec: 40,
+      anchorServerMs: now,
+    });
+    now += 5_000;
+    ctrl.checkDriftNow();
+    expect(unresponsiveEvents).not.toContain(true);
+
+    ctrl.destroy();
+  });
+});

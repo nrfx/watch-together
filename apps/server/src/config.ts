@@ -11,11 +11,13 @@ export type ServerConfig = {
   corsOrigin: string | undefined;
   maxParticipantsDefault: number;
   webDistDir: string;
+  trustProxy: boolean;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const port = Number(env.PORT ?? 3000);
   const maxParticipantsDefault = Number(env.MAX_PARTICIPANTS_DEFAULT ?? 2);
+  const trustProxyRaw = env.TRUST_PROXY?.trim().toLowerCase();
 
   return {
     host: env.HOST?.trim() || '0.0.0.0',
@@ -29,5 +31,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
         ? maxParticipantsDefault
         : 2,
     webDistDir: env.WEB_DIST_DIR?.trim() || defaultWebDistDir,
+    trustProxy: trustProxyRaw === 'true' || trustProxyRaw === '1',
   };
 }

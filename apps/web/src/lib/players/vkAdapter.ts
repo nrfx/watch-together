@@ -541,10 +541,26 @@ export class VkPlayerAdapter implements PlayerAdapter {
     });
 
     register('paused', (payload) => {
+      const prevState = this.#state;
       this.#syncFromPayload(payload);
       this.#state = 'paused';
       this.#setBuffering(false);
-      this.#debug('event_paused', { time: this.#currentTime });
+      this.#debug('event_paused', {
+        time: this.#currentTime,
+        prevState,
+        pendingPlay: Boolean(this.#pendingPlay),
+      });
+      if (this.#pendingPlay) {
+        return;
+      }
+      if (
+        prevState === 'uninited' ||
+        prevState === 'unstarted' ||
+        prevState === 'paused' ||
+        prevState === 'ended'
+      ) {
+        return;
+      }
       this.#emit('pause');
     });
 

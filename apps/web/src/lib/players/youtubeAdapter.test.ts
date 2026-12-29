@@ -717,4 +717,45 @@ describe('YouTubePlayerAdapter', () => {
     player.emitError(150);
     expect(errorSpy).not.toHaveBeenCalled();
   });
+
+  it('suppresses startup, duplicate, ended, and pending-play PAUSED transitions and emits pause only after PLAYING', async () => {
+    const { adapter, loadAndReady } = setupHarness();
+    const pauses: number[] = [];
+    const plays: number[] = [];
+    adapter.on('pause', () => pauses.push(1));
+    adapter.on('play', () => plays.push(1));
+
+    const player = await loadAndReady();
+
+    // UNSTARTED -> PAUSED must not emit pause.
+    player.emitState(2);
+    expect(pauses).toEqual([]);
+
+    // CUED -> PAUSED must not emit pause.
+    player.emitState(5);
+    player.emitState(2);
+    expect(pauses).toEqual([]);
+
+    // While play() is pending (including BUFFERING -> PAUSED), must not emit pause or clear intendedPlaying.
+    const playPromise = adapter.play();
+    player.emitState(3); // BUFFERING
+    player.emitState(2); // PAUSED during pending play
+    expect(pauses).toEqual([]);
+
+    player.emitState(1); // PLAYING resolves play()
+    await expect(playPromise).resolves.toBeUndefined();
+    expect(plays).toEqual([1]);
+
+    // PLAYING -> PAUSED emits pause; duplicate PAUSED does not.
+    player.emitState(2);
+    player.emitState(2);
+    expect(pauses).toEqual([1]);
+
+    // ENDED -> PAUSED must not emit pause.
+    player.emitState(0);
+    player.emitState(2);
+    expect(pauses).toEqual([1]);
+
+    adapter.destroy();
+  });
 });

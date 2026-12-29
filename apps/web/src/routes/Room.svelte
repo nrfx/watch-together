@@ -56,6 +56,8 @@
   let joinedRoom = $state(false);
   let joinedPlayback = $state(false);
   let autoplayBlocked = $state(false);
+  let playerUnresponsive = $state(false);
+  let adblockHintDismissed = $state(false);
   let holding = $state(false);
   let copied = $state(false);
 
@@ -179,6 +181,13 @@
             diagnostics?.recordPlayerError(err.code, err);
           }
           playerError = err;
+        },
+        onPlayerUnresponsive: (unresponsive) => {
+          diagnostics?.recordEvent('player:unresponsive', { unresponsive });
+          playerUnresponsive = unresponsive;
+          if (unresponsive) {
+            adblockHintDismissed = false;
+          }
         },
         onTelemetry: (t) => {
           diagnostics?.recordTelemetry(t);
@@ -668,11 +677,15 @@
       hasSource={roomState?.source !== null && roomState?.source !== undefined}
       {joinedPlayback}
       {autoplayBlocked}
+      playerUnresponsive={playerUnresponsive && !adblockHintDismissed}
       {waitingParticipants}
       error={playerError}
       onJoinPlayback={handleJoinPlayback}
       onRetryPlay={handleRetryPlay}
       onContinueWithoutWaiting={handleContinueWithoutWaiting}
+      onDismissUnresponsiveHint={() => {
+        adblockHintDismissed = true;
+      }}
     />
 
     <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">

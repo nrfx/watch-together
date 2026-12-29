@@ -19,7 +19,7 @@ import { registerRoomRoutes } from './rooms/roomRoutes.js';
 import { registerSocketHandlers } from './sync/socketHandlers.js';
 
 export async function buildApp(config: ServerConfig) {
-  const fastify = Fastify({ logger: true });
+  const fastify = Fastify({ logger: true, trustProxy: config.trustProxy });
 
   await fastify.register(helmet, {
     // Full CSP for YouTube/VK/Rutube is finalized in Stage 5; Stage 1 immediately enforces

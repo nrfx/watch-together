@@ -32,6 +32,7 @@ export type SyncControllerCallbacks = {
   requestState: () => void;
   onAutoplayBlocked: (blocked: boolean) => void;
   onError: (error: PlayerError | null) => void;
+  onPlayerUnresponsive?: (unresponsive: boolean) => void;
   onTelemetry?: (telemetry: SyncTelemetry) => void;
 };
 
@@ -41,12 +42,46 @@ export type SyncControllerOptions = {
   driftIntervalMs?: number;
 };
 
+const STARTUP_PAUSE_GRACE_MS = 1_500;
+const STARTUP_UNCONFIRMED_MAX_MS = 4_000;
+const STARTUP_CONFIRMED_ADVANCE_SEC = 0.5;
+
+const UNRESPONSIVE_PAUSE_CHECK_MS = 3_000;
+const UNRESPONSIVE_PLAYING_SEEK_CHECK_MS = 3_500;
+const UNRESPONSIVE_PAUSED_SEEK_CHECK_MS = 4_000;
+const UNRESPONSIVE_MIN_SEEK_DELTA_SEC = 2.0;
+
 type PendingLeadCheck = {
   dueAtMs: number;
   appliedLeadSec: number;
   allowOneShotCorrection: boolean;
   gen: number;
 };
+
+type PlayStartGuard = {
+  requestedAtMs: number;
+  resolvedAtMs: number | null;
+  baselineTimeSec: number;
+  pending: boolean;
+};
+
+type PendingCommandCheck =
+  | {
+      kind: 'pause';
+      sentAtMs: number;
+      dueAtMs: number;
+      fromTimeSec: number;
+      gen: number;
+    }
+  | {
+      kind: 'seek';
+      sentAtMs: number;
+      dueAtMs: number;
+      fromTimeSec: number;
+      targetSec: number;
+      wasPlaying: boolean;
+      gen: number;
+    };
 
 function sameSource(a: VideoSource | null, b: VideoSource | null): boolean {
   if (!a && !b) return true;
@@ -76,6 +111,10 @@ export class SyncController {
   #driftTimer: ReturnType<typeof setInterval> | null = null;
   #leadCheckTimer: ReturnType<typeof setTimeout> | null = null;
   #pendingLeadCheck: PendingLeadCheck | null = null;
+  #playStartGuard: PlayStartGuard | null = null;
+  #pendingCommandCheck: PendingCommandCheck | null = null;
+  #commandCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  #playerUnresponsive = false;
 
   #state: RoomState | null = null;
   #joinedPlayback = false;
@@ -126,6 +165,10 @@ export class SyncController {
   #bindAdapter(): void {
     this.#unsubscribers.push(
       this.#adapter.on('play', () => {
+        if (this.#playStartGuard && this.#playStartGuard.resolvedAtMs === null) {
+          this.#playStartGuard.resolvedAtMs = this.#nowFn();
+          this.#playStartGuard.baselineTimeSec = this.#adapter.getTime();
+        }
         const wasAutoplayBlocked = this.#autoplayBlocked;
         this.#autoplayBlocked = false;
         this.#callbacks.onAutoplayBlocked(false);
@@ -144,11 +187,37 @@ export class SyncController {
       }),
       this.#adapter.on('pause', () => {
         if (!this.#state || !this.#state.source || !this.#joinedPlayback) return;
-        if (this.#autoplayBlocked) return;
-        if (this.#echoGuard.shouldSuppress('pause')) return;
         const shouldBePlaying =
           this.#state.playing && this.#state.waitingFor.length === 0;
+        if (this.#pendingCommandCheck?.kind === 'pause' || !shouldBePlaying) {
+          this.#cancelPendingCommandCheck();
+          this.#setPlayerUnresponsive(false);
+        }
+        if (this.#autoplayBlocked) return;
+        if (this.#echoGuard.shouldSuppress('pause')) return;
         if (!shouldBePlaying) return;
+        const guard = this.#playStartGuard;
+        if (guard) {
+          if (guard.pending) {
+            return;
+          }
+          const nowMs = this.#nowFn();
+          const elapsedSinceResolveMs =
+            guard.resolvedAtMs !== null ? Math.max(0, nowMs - guard.resolvedAtMs) : 0;
+          const advancedSec = Math.abs(this.#adapter.getTime() - guard.baselineTimeSec);
+          const isStartupBounce =
+            advancedSec < STARTUP_CONFIRMED_ADVANCE_SEC &&
+            (elapsedSinceResolveMs <= STARTUP_PAUSE_GRACE_MS ||
+              (elapsedSinceResolveMs <= STARTUP_UNCONFIRMED_MAX_MS && advancedSec < 0.25));
+          this.#playStartGuard = null;
+          if (isStartupBounce) {
+            this.#wasShouldPlay = false;
+            this.#cancelPendingLeadCheck();
+            this.#autoplayBlocked = true;
+            this.#callbacks.onAutoplayBlocked(true);
+            return;
+          }
+        }
         this.#callbacks.sendCommand({
           type: 'pause',
           baseSeq: this.#state.seq,
@@ -156,12 +225,26 @@ export class SyncController {
         });
       }),
       this.#adapter.on('seek', (timeSec) => {
+        if (
+          this.#playStartGuard &&
+          Math.abs(timeSec - this.#playStartGuard.baselineTimeSec) > 0.5
+        ) {
+          this.#playStartGuard.baselineTimeSec = timeSec;
+        }
         if (!this.#state || !this.#state.source || !this.#joinedPlayback) return;
-        if (this.#echoGuard.shouldSuppress('seek', timeSec)) return;
         const targetSec = computeTargetPosition(
           this.#state,
           this.#clockSync.serverNowMs(),
         );
+        if (
+          (this.#pendingCommandCheck?.kind === 'seek' &&
+            Math.abs(timeSec - this.#pendingCommandCheck.targetSec) <= 2.0) ||
+          (this.#playerUnresponsive && Math.abs(timeSec - targetSec) <= 2.0)
+        ) {
+          this.#cancelPendingCommandCheck();
+          this.#setPlayerUnresponsive(false);
+        }
+        if (this.#echoGuard.shouldSuppress('seek', timeSec)) return;
         if (Math.abs(timeSec - targetSec) < 0.75) return;
         this.#callbacks.sendCommand({
           type: 'seek',
@@ -181,6 +264,7 @@ export class SyncController {
         this.#inAd = isAd;
         if (isAd) {
           this.#bufferingMonitor.reset();
+          this.#cancelPendingCommandCheck();
         }
         this.#callbacks.sendAd(isAd);
         if (!isAd && this.#state) {
@@ -237,6 +321,113 @@ export class SyncController {
     }, LEAD_MEASURE_DELAY_MS);
   }
 
+  #setPlayerUnresponsive(next: boolean): void {
+    if (this.#playerUnresponsive === next) return;
+    this.#playerUnresponsive = next;
+    this.#callbacks.onPlayerUnresponsive?.(next);
+  }
+
+  #cancelPendingCommandCheck(): void {
+    this.#pendingCommandCheck = null;
+    if (this.#commandCheckTimer !== null) {
+      clearTimeout(this.#commandCheckTimer);
+      this.#commandCheckTimer = null;
+    }
+  }
+
+  #armCommandCheck(check: PendingCommandCheck): void {
+    this.#cancelPendingCommandCheck();
+    this.#pendingCommandCheck = check;
+    const delayMs = Math.max(0, check.dueAtMs - this.#nowFn());
+    this.#commandCheckTimer = setTimeout(() => {
+      this.#commandCheckTimer = null;
+      if (!this.#destroyed) {
+        this.#evaluateCommandCheck();
+      }
+    }, delayMs);
+  }
+
+  #evaluateCommandCheck(): void {
+    const check = this.#pendingCommandCheck;
+    if (!check) return;
+    if (
+      !this.#state?.source ||
+      !this.#joinedPlayback ||
+      this.#inAd ||
+      this.#state.source.kind === 'external'
+    ) {
+      this.#cancelPendingCommandCheck();
+      return;
+    }
+
+    const nowMs = this.#nowFn();
+    const actualSec = this.#adapter.getTime();
+    const pb = this.#adapter.getPlaybackState?.();
+    const shouldPlay = this.#shouldPlayState(this.#state);
+
+    if (check.kind === 'pause') {
+      if (shouldPlay) {
+        this.#cancelPendingCommandCheck();
+        return;
+      }
+      if (pb?.paused === true) {
+        this.#cancelPendingCommandCheck();
+        this.#setPlayerUnresponsive(false);
+        return;
+      }
+      if (nowMs < check.dueAtMs) return;
+      if (pb?.paused === false || actualSec - check.fromTimeSec >= 1.0) {
+        this.#cancelPendingCommandCheck();
+        this.#setPlayerUnresponsive(true);
+        return;
+      }
+      this.#cancelPendingCommandCheck();
+      return;
+    }
+
+    if (this.#autoplayBlocked) {
+      this.#cancelPendingCommandCheck();
+      return;
+    }
+    const elapsedSec = Math.max(0, (nowMs - check.sentAtMs) / 1_000);
+    const expectedIfApplied = check.wasPlaying
+      ? check.targetSec + elapsedSec
+      : check.targetSec;
+    if (Math.abs(actualSec - expectedIfApplied) <= 2.0) {
+      this.#cancelPendingCommandCheck();
+      this.#setPlayerUnresponsive(false);
+      return;
+    }
+    if (nowMs < check.dueAtMs) return;
+    if (pb?.readyState === 2) {
+      this.#cancelPendingCommandCheck();
+      return;
+    }
+    if (check.wasPlaying) {
+      const expectedIfIgnored = check.fromTimeSec + elapsedSec;
+      if (
+        actualSec >= check.fromTimeSec + 1.5 &&
+        Math.abs(actualSec - expectedIfIgnored) <= 1.5 &&
+        Math.abs(actualSec - expectedIfApplied) > 2.5
+      ) {
+        this.#cancelPendingCommandCheck();
+        this.#setPlayerUnresponsive(true);
+        return;
+      }
+      this.#cancelPendingCommandCheck();
+      return;
+    }
+    if (
+      Math.abs(actualSec - check.fromTimeSec) < 0.5 &&
+      Math.abs(actualSec - check.targetSec) > 2.0
+    ) {
+      this.#cancelPendingCommandCheck();
+      this.#setPlayerUnresponsive(true);
+      return;
+    }
+    this.#cancelPendingCommandCheck();
+  }
+
   #clampSeekTarget(sec: number): number {
     const safe = Math.max(0, sec);
     const duration = this.#adapter.getDuration();
@@ -274,6 +465,23 @@ export class SyncController {
     if (currentPlaybackState?.seeking === false) {
       this.#echoGuard.clearStaleSeeks(actualSec);
     }
+    this.#evaluateCommandCheck();
+
+    if (
+      this.#playStartGuard &&
+      !this.#playStartGuard.pending &&
+      this.#playStartGuard.resolvedAtMs !== null
+    ) {
+      const advancedSec = Math.abs(actualSec - this.#playStartGuard.baselineTimeSec);
+      const elapsedMs = Math.max(0, nowMs - this.#playStartGuard.resolvedAtMs);
+      if (
+        ((!currentPlaybackState || !currentPlaybackState.paused) &&
+          advancedSec >= STARTUP_CONFIRMED_ADVANCE_SEC) ||
+        elapsedMs > STARTUP_UNCONFIRMED_MAX_MS
+      ) {
+        this.#playStartGuard = null;
+      }
+    }
 
     const pending = this.#pendingLeadCheck;
     if (pending && nowMs >= pending.dueAtMs) {
@@ -299,6 +507,17 @@ export class SyncController {
           this.#driftController.markAction(nowMs, { countAsSeek: true });
           this.#echoGuard.markProgrammatic('seek', { targetSec: seekTarget });
           this.#echoGuard.runRemote(() => this.#adapter.seek(seekTarget));
+          if (Math.abs(seekTarget - actualSec) >= UNRESPONSIVE_MIN_SEEK_DELTA_SEC) {
+            this.#armCommandCheck({
+              kind: 'seek',
+              sentAtMs: nowMs,
+              dueAtMs: nowMs + UNRESPONSIVE_PLAYING_SEEK_CHECK_MS,
+              fromTimeSec: actualSec,
+              targetSec: seekTarget,
+              wasPlaying: true,
+              gen: this.#applyGen,
+            });
+          }
           this.#scheduleLeadCheck(seekTarget - targetSec, false, this.#applyGen);
           this.#emitTelemetry(driftSec);
           return;
@@ -322,6 +541,17 @@ export class SyncController {
       const seekTarget = this.#clampSeekTarget(decision.targetSec);
       this.#echoGuard.markProgrammatic('seek', { targetSec: seekTarget });
       this.#echoGuard.runRemote(() => this.#adapter.seek(seekTarget));
+      if (Math.abs(seekTarget - actualSec) >= UNRESPONSIVE_MIN_SEEK_DELTA_SEC) {
+        this.#armCommandCheck({
+          kind: 'seek',
+          sentAtMs: nowMs,
+          dueAtMs: nowMs + UNRESPONSIVE_PLAYING_SEEK_CHECK_MS,
+          fromTimeSec: actualSec,
+          targetSec: seekTarget,
+          wasPlaying: true,
+          gen: this.#applyGen,
+        });
+      }
       this.#scheduleLeadCheck(seekTarget - targetSec, false, this.#applyGen);
     }
   }
@@ -371,7 +601,10 @@ export class SyncController {
       this.#loadPromise = null;
       this.#wasShouldPlay = false;
       this.#appliedRate = 1;
+      this.#playStartGuard = null;
       this.#cancelPendingLeadCheck();
+      this.#cancelPendingCommandCheck();
+      this.#setPlayerUnresponsive(false);
       this.#driftController.reset();
       this.#bufferingMonitor.reset();
       return;
@@ -383,7 +616,10 @@ export class SyncController {
         const sourceToLoad = state.source;
         this.#loadingSource = sourceToLoad;
         this.#wasShouldPlay = false;
+        this.#playStartGuard = null;
         this.#cancelPendingLeadCheck();
+        this.#cancelPendingCommandCheck();
+        this.#setPlayerUnresponsive(false);
         this.#driftController.reset();
         this.#bufferingMonitor.reset();
         if (this.#autoplayBlocked) {
@@ -477,6 +713,21 @@ export class SyncController {
       if (shouldSeek) {
         this.#echoGuard.markProgrammatic('seek', { targetSec: desiredSec });
         this.#echoGuard.runRemote(() => this.#adapter.seek(desiredSec));
+        if (
+          this.#joinedPlayback &&
+          !this.#inAd &&
+          Math.abs(desiredSec - currentSec) >= UNRESPONSIVE_MIN_SEEK_DELTA_SEC
+        ) {
+          this.#armCommandCheck({
+            kind: 'seek',
+            sentAtMs: nowMs,
+            dueAtMs: nowMs + UNRESPONSIVE_PLAYING_SEEK_CHECK_MS,
+            fromTimeSec: currentSec,
+            targetSec: desiredSec,
+            wasPlaying: true,
+            gen,
+          });
+        }
       }
 
       if (shouldSeek || isPlayStart) {
@@ -492,6 +743,15 @@ export class SyncController {
       }
 
       this.#wasShouldPlay = true;
+      const adapterIsPaused = this.#adapter.getPlaybackState?.().paused === true;
+      if (isPlayStart || adapterIsPaused) {
+        this.#playStartGuard = {
+          requestedAtMs: nowMs,
+          resolvedAtMs: null,
+          baselineTimeSec: shouldSeek ? desiredSec : currentSec,
+          pending: true,
+        };
+      }
       this.#echoGuard.markProgrammatic('play');
       const playPromise = this.#echoGuard.runRemote(() => this.#adapter.play());
       void playPromise.then(
@@ -499,12 +759,18 @@ export class SyncController {
           if (this.#destroyed) return;
           if (!this.#shouldPlayState(this.#state)) {
             this.#wasShouldPlay = false;
+            this.#playStartGuard = null;
             this.#cancelPendingLeadCheck();
             this.#echoGuard.markProgrammatic('pause');
             this.#echoGuard.runRemote(() => this.#adapter.pause());
             return;
           }
           if (gen === this.#applyGen) {
+            if (this.#playStartGuard) {
+              this.#playStartGuard.pending = false;
+              this.#playStartGuard.resolvedAtMs = this.#nowFn();
+              this.#playStartGuard.baselineTimeSec = this.#adapter.getTime();
+            }
             this.#autoplayBlocked = false;
             this.#callbacks.onAutoplayBlocked(false);
           }
@@ -518,25 +784,52 @@ export class SyncController {
             return;
           }
           this.#wasShouldPlay = false;
+          this.#playStartGuard = null;
           this.#cancelPendingLeadCheck();
           this.#autoplayBlocked = true;
           this.#callbacks.onAutoplayBlocked(true);
         },
       );
     } else {
+      const wasAdapterPlaying = this.#adapter.getPlaybackState?.().paused === false;
       this.#wasShouldPlay = false;
+      this.#playStartGuard = null;
       this.#cancelPendingLeadCheck();
       this.#driftController.clearSustained();
       const pausedTarget = this.#clampSeekTarget(targetSec);
-      if (
+      const shouldSeekPaused =
         (sourceJustLoaded && Math.abs(pausedTarget - currentSec) >= 0.01) ||
-        Math.abs(targetSec - currentSec) > 0.35
-      ) {
+        Math.abs(targetSec - currentSec) > 0.35;
+      if (shouldSeekPaused) {
         this.#echoGuard.markProgrammatic('seek', { targetSec: pausedTarget });
         this.#echoGuard.runRemote(() => this.#adapter.seek(pausedTarget));
       }
       this.#echoGuard.markProgrammatic('pause');
       this.#echoGuard.runRemote(() => this.#adapter.pause());
+      if (this.#joinedPlayback && !this.#inAd) {
+        if (wasAdapterPlaying) {
+          this.#armCommandCheck({
+            kind: 'pause',
+            sentAtMs: nowMs,
+            dueAtMs: nowMs + UNRESPONSIVE_PAUSE_CHECK_MS,
+            fromTimeSec: currentSec,
+            gen,
+          });
+        } else if (
+          shouldSeekPaused &&
+          Math.abs(pausedTarget - currentSec) >= UNRESPONSIVE_MIN_SEEK_DELTA_SEC
+        ) {
+          this.#armCommandCheck({
+            kind: 'seek',
+            sentAtMs: nowMs,
+            dueAtMs: nowMs + UNRESPONSIVE_PAUSED_SEEK_CHECK_MS,
+            fromTimeSec: currentSec,
+            targetSec: pausedTarget,
+            wasPlaying: false,
+            gen,
+          });
+        }
+      }
     }
   }
 
@@ -600,7 +893,9 @@ export class SyncController {
       clearInterval(this.#driftTimer);
       this.#driftTimer = null;
     }
+    this.#playStartGuard = null;
     this.#cancelPendingLeadCheck();
+    this.#cancelPendingCommandCheck();
     this.#driftController.reset();
     this.#bufferingMonitor.reset();
     this.#echoGuard.reset();

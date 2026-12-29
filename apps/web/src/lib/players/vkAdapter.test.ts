@@ -824,6 +824,50 @@ describe('VkPlayerAdapter', () => {
     expect(debugEvents.map((e) => e.stage)).toContain('player_init_error');
     failInitAdapter.destroy();
   });
+
+  it('suppresses startup, duplicate, ended, and pending-play paused events and emits pause only after started/resumed', async () => {
+    const adapter = createAdapter();
+    const pauses: number[] = [];
+    const plays: number[] = [];
+    adapter.on('pause', () => pauses.push(1));
+    adapter.on('play', () => plays.push(1));
+
+    const player = await loadAndInit(adapter, makeVkSource(), {
+      state: 'unstarted',
+      time: 0,
+      duration: 120,
+    });
+
+    // inited ('unstarted') -> paused must not emit pause.
+    player.emit('paused', { state: 'paused', time: 0, duration: 120 });
+    expect(pauses).toEqual([]);
+
+    // paused while play() is pending (e.g. mobile autoplay block) must not emit pause.
+    const playPromise = adapter.play();
+    player.emit('paused', { state: 'paused', time: 0, duration: 120 });
+    expect(pauses).toEqual([]);
+
+    player.emit('started', { state: 'playing', time: 1, duration: 120 });
+    await expect(playPromise).resolves.toBeUndefined();
+    expect(plays).toEqual([1]);
+
+    // playing -> paused emits pause; duplicate paused does not.
+    player.emit('paused', { state: 'paused', time: 10, duration: 120 });
+    player.emit('paused', { state: 'paused', time: 10, duration: 120 });
+    expect(pauses).toEqual([1]);
+
+    // resumed -> paused emits pause.
+    player.emit('resumed', { state: 'playing', time: 11, duration: 120 });
+    player.emit('paused', { state: 'paused', time: 15, duration: 120 });
+    expect(pauses).toEqual([1, 1]);
+
+    // ended -> paused must not emit pause.
+    player.emit('ended', { state: 'ended', time: 120, duration: 120 });
+    player.emit('paused', { state: 'paused', time: 120, duration: 120 });
+    expect(pauses).toEqual([1, 1]);
+
+    adapter.destroy();
+  });
 });
 
 describe('VkPlayerAdapter default lazy singleton script loader', () => {

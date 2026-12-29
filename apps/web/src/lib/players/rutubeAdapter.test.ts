@@ -920,4 +920,31 @@ describe('RutubePlayerAdapter', () => {
 
     adapter.destroy();
   });
+
+  it('suppresses paused, pause, and stopped events while play() is pending without clearing intendedPlaying', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const pauses: number[] = [];
+    const plays: number[] = [];
+    adapter.on('pause', () => pauses.push(1));
+    adapter.on('play', () => plays.push(1));
+
+    const iframe = await loadAndReady(adapter);
+
+    const playPromise = adapter.play();
+    emitFromIframe(iframe, 'player:changeState', { state: 'paused' });
+    emitFromIframe(iframe, 'player:changeState', { state: 'pause' });
+    emitFromIframe(iframe, 'player:changeState', { state: 'stopped' });
+    expect(pauses).toEqual([]);
+
+    // Subsequent playing event must still resolve pending play() and emit play.
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    await expect(playPromise).resolves.toBeUndefined();
+    expect(plays).toEqual([1]);
+
+    // Once actually playing, a pause event MUST be emitted.
+    emitFromIframe(iframe, 'player:changeState', { state: 'pause' });
+    expect(pauses).toEqual([1]);
+
+    adapter.destroy();
+  });
 });

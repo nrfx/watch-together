@@ -1,0 +1,40 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      SQLITE_PATH: /data/watch-together.sqlite
+      TRUST_PROXY: "true"
+      CORS_ORIGIN: "${CORS_ORIGIN:-}"
+      MAX_PARTICIPANTS_DEFAULT: "${MAX_PARTICIPANTS_DEFAULT:-2}"
+    volumes:
+      - watch_together_data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      DOMAIN: "${DOMAIN:?Укажите DOMAIN в .env}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  watch_together_data:
+  caddy_data:
+  caddy_config:

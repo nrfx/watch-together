@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Play, Clock, AlertTriangle, ExternalLink } from '@lucide/svelte';
+  import { Play, Clock, AlertTriangle, ExternalLink, ShieldAlert, X } from '@lucide/svelte';
   import type { Participant, VideoSourceKind } from '@watch-together/shared';
   import type { PlayerError } from '../lib/players/types';
 
@@ -11,11 +11,13 @@
     hasSource: boolean;
     joinedPlayback: boolean;
     autoplayBlocked: boolean;
+    playerUnresponsive?: boolean;
     waitingParticipants: Participant[];
     error: PlayerError | null;
     onJoinPlayback: () => void;
     onRetryPlay: () => void;
     onContinueWithoutWaiting: () => void;
+    onDismissUnresponsiveHint?: () => void;
   };
 
   let {
@@ -26,11 +28,13 @@
     hasSource,
     joinedPlayback,
     autoplayBlocked,
+    playerUnresponsive = false,
     waitingParticipants,
     error,
     onJoinPlayback,
     onRetryPlay,
     onContinueWithoutWaiting,
+    onDismissUnresponsiveHint,
   }: Props = $props();
 
   let isEmbed = $derived(
@@ -175,6 +179,9 @@
       <p class="text-xs leading-relaxed text-muted">
         Браузер не разрешил автоматический запуск встроенного плеера. Нажмите кнопку воспроизведения прямо в окне видео — после старта мы автоматически синхронизируем позицию.
       </p>
+      <p class="text-xs leading-relaxed text-muted">
+        Если после нажатия Play синхронизация не срабатывает, попробуйте отключить блокировщик рекламы.
+      </p>
       <button
         type="button"
         onclick={onRetryPlay}
@@ -187,3 +194,32 @@
     </aside>
   {/if}
 </div>
+
+{#if hasSource && !isExternal && playerUnresponsive}
+  <div
+    role="status"
+    data-testid="adblock-hint"
+    class="flex items-start justify-between gap-3 rounded-2xl border border-accent/60 bg-surface px-4 py-3 text-sm text-ink"
+  >
+    <div class="flex items-start gap-2.5">
+      <ShieldAlert size={18} class="mt-0.5 shrink-0 text-accent" />
+      <div class="space-y-1">
+        <p class="font-medium text-accent">Плеер не реагирует на команды синхронизации</p>
+        <p class="text-xs leading-relaxed text-muted">
+          Обычно это вызывает блокировщик рекламы (AdBlock, uBlock Origin и др.) или расширения браузера. Попробуйте отключить блокировщик для этого сайта и для сайта плеера (например, rutube.ru) или открыть комнату в режиме инкогнито.
+        </p>
+      </div>
+    </div>
+    {#if onDismissUnresponsiveHint}
+      <button
+        type="button"
+        onclick={onDismissUnresponsiveHint}
+        aria-label="Скрыть подсказку"
+        data-testid="dismiss-adblock-hint-btn"
+        class="flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted transition-colors hover:border-accent hover:text-ink"
+      >
+        <X size={16} />
+      </button>
+    {/if}
+  </div>
+{/if}
