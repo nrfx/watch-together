@@ -107,6 +107,28 @@
   const debugEnabled = isDebugModeEnabled();
   let diagnostics = $state<SyncDiagnostics | null>(null);
 
+  const debugYoutube = $derived(debugEnabled && cinema.overlay && roomState?.source?.kind === 'youtube');
+  $effect(() => {
+    const diag = diagnostics;
+    const container = embedEl;
+    if (!debugYoutube || !diag || !container || !theater) return;
+
+    const observer = new ResizeObserver(() => {
+      const frame = container.querySelector('iframe') ?? container;
+      const rect = frame.getBoundingClientRect();
+      const view = window.visualViewport;
+      const viewportWidth = view?.width ?? window.innerWidth;
+      const left = rect.left - (view?.offsetLeft ?? 0);
+      diag.recordEvent('youtube:layout', {
+        viewportWidth, viewportHeight: view?.height ?? window.innerHeight,
+        width: rect.width, height: rect.height, left, right: viewportWidth - left - rect.width,
+      });
+    });
+    observer.observe(container);
+    observer.observe(theater);
+    return () => observer.disconnect();
+  });
+
   let waitingParticipants = $derived.by(() => {
     const ids = new Set(roomState?.waitingFor ?? []);
     return participants.filter((p) => ids.has(p.id));
@@ -677,6 +699,9 @@
             aria-label={holding ? 'Снять ожидание' : 'Подожди меня'}>
             <Hand size={18}/><span>{holding ? 'Снять ожидание' : 'Подожди меня'}</span>
           </button>
+          {#if debugYoutube}
+            <span class="text-xs text-muted" data-testid="youtube-layout">16:9</span>
+          {/if}
           <button class="tool chat-toggle" aria-label={cinema.chat ? 'Скрыть чат' : 'Показать чат'}
             aria-expanded={cinema.chat} data-testid="toggle-chat-btn" onclick={() => cinema.toggleChat()}>
             <MessageCircle size={19}/><span>Чат</span>
@@ -834,8 +859,7 @@
     position: absolute; top: 0; left: 0; right: 0; z-index: 12;
     background: #08080be8; padding-block: 0;
   }
-  /* Keep the YouTube iframe aligned with the viewport on landscape iPhones.
-     Inset the app controls independently of the embedded video. */
+  /* Center the picture on the whole screen. Only the controls need side insets. */
   .theater[data-overlay=true][data-source=youtube] { padding-inline: 0; }
   [data-overlay=true][data-source=youtube] .controls {
     left: var(--safe-left); right: var(--safe-right);

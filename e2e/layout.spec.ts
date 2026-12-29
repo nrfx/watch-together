@@ -143,7 +143,7 @@ test('при просмотре панель скрывается и возвр�
   await expect(controls).toHaveCSS('opacity', '1');
 });
 
-test('YouTube в горизонтальном режиме занимает всю ширину, а кнопки остаются в безопасной зоне', async ({ page }) => {
+test('YouTube в горизонтальном режиме центрирует кадр 16:9 при повороте и смене высоты Safari', async ({ page }) => {
   // Exercise the real iframe layout without depending on the external player or a video stream.
   await page.addInitScript(() => {
     Object.defineProperty(document, 'fullscreenEnabled', { value: false });
@@ -157,6 +157,13 @@ test('YouTube в горизонтальном режиме занимает вс
       constructor(slot: HTMLElement, options: Options) {
         this.frame.width = options.width;
         this.frame.height = options.height;
+        // Model the reported 59px shift inside a wide iframe. The outer player
+        // controls on the iPhone screenshot were centered even with this offset.
+        this.frame.srcdoc = `<style>
+          body { margin: 0; display: grid; place-items: center; height: 100vh; }
+          #image { width: min(100vw, 177.77778vh); aspect-ratio: 16/9; background: teal; }
+          @media (min-aspect-ratio: 2/1) { #image { transform: translateX(59px); } }
+        </style><div id="image"></div>`;
         slot.replaceWith(this.frame);
         queueMicrotask(() => options.events.onReady({ target: this }));
       }
@@ -172,7 +179,7 @@ test('YouTube в горизонтальном режиме занимает вс
     Object.assign(window, { YT: { Player } });
   });
   await page.setViewportSize(portrait);
-  await page.goto('/');
+  await page.goto('/?debug=1');
   await page.getByTestId('create-room-btn').click();
   await expect(page.getByTestId('participant-self')).toBeVisible();
   await page.getByTestId('source-url-input').fill('https://www.youtube.com/watch?v=M7lc1UVf-VE');
@@ -180,16 +187,31 @@ test('YouTube в горизонтальном режиме занимает вс
   await page.getByTestId('join-playback-btn').click();
   const iframe = page.getByTestId('embed-container').locator('iframe');
   const original = await iframe.elementHandle();
+  const image = iframe.contentFrame().locator('#image');
   const theater = page.getByTestId('theater');
   const fullscreen = page.getByTestId('fullscreen-btn');
   await page.addStyleTag({ content: ':root { --safe-left: 59px; --safe-right: 59px; --safe-bottom: 21px; }' });
   await page.setViewportSize({ width: 852, height: 310 });
 
-  async function checkFullscreen(height: number) {
+  async function checkFrame(height: number) {
     await expect(theater).toHaveAttribute('data-overlay', 'true');
-    await expect.poll(() => iframe.boundingBox(), { timeout: 3000 }).toEqual({
-      x: 0, y: 0, width: 852, height: height - 21,
-    });
+    const expectedHeight = height - 21;
+    const expectedWidth = Math.min(852, expectedHeight * 16 / 9);
+    for (const element of [image, iframe]) {
+      await expect.poll(async () => {
+        const rect = await element.boundingBox();
+        if (!rect) return Infinity;
+        return Math.abs(rect.x + rect.width / 2 - 852 / 2);
+      }, { timeout: 3000 }).toBeLessThan(1);
+      const rect = (await element.boundingBox())!;
+      expect(Math.abs(rect.width - expectedWidth)).toBeLessThan(1);
+      expect(Math.abs(rect.height - expectedHeight)).toBeLessThan(1);
+    }
+  }
+
+  async function checkFullscreen(height: number) {
+    await checkFrame(height);
+    await expect(page.getByTestId('youtube-layout')).toContainText('16:9');
     const bar = await page.getByRole('group', { name: 'Управление просмотром' }).boundingBox();
     expect(bar!.x).toBeGreaterThanOrEqual(59);
     expect(bar!.x + bar!.width).toBeLessThanOrEqual(852 - 59);
@@ -198,7 +220,8 @@ test('YouTube в горизонтальном режиме занимает вс
   await checkFullscreen(310);
   await fullscreen.click();
   await expect(theater).toHaveAttribute('data-full', 'false');
-  expect((await iframe.boundingBox())!.width).toBeLessThan(852);
+  await expect(page.getByTestId('youtube-layout')).toHaveCount(0);
+  expect((await iframe.boundingBox())!.width).toBeGreaterThan(700);
   await fullscreen.click();
   await checkFullscreen(310);
   // Safari's toolbars can collapse without another orientation change.
@@ -206,6 +229,12 @@ test('YouTube в горизонтальном режиме занимает вс
   await checkFullscreen(393);
   await page.getByTestId('toggle-chat-btn').click();
   await expect(page.getByTestId('chat')).toBeInViewport();
-  expect((await iframe.boundingBox())!.x).toBe(0);
+  await checkFrame(393);
+  await expect.poll(() => page.evaluate(() => {
+    const diag = (window as unknown as {
+      __watchTogetherDiagnostics: { exportReport(): { events: { type: string; data?: { height: number } }[] } };
+    }).__watchTogetherDiagnostics;
+    return diag.exportReport().events.filter(e => e.type === 'youtube:layout').at(-1)?.data?.height;
+  })).toBe(372);
   expect(await original!.evaluate(el => el.isConnected)).toBe(true);
 });

@@ -76,7 +76,7 @@
     <div
       bind:this={embedEl}
       data-testid="embed-container"
-      class="h-full w-full bg-black {isEmbed ? '' : 'hidden'}"
+      class="embed h-full w-full bg-black {isEmbed ? '' : 'hidden'}"
     ></div>
 
     {#if !hasSource}
@@ -235,6 +235,17 @@
 {/if}
 
 <style>
+  /* Keep the side bars outside YouTube. Size against the actual picture area,
+     which changes with the Safari toolbars, safe areas and player notices. */
+  :global([data-overlay=true][data-source=youtube]) .picture { container-type: size; }
+  :global([data-overlay=true][data-source=youtube]) .embed {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: min(100%, 100cqh * 16 / 9);
+    height: min(100%, 100cqw * 9 / 16);
+  }
+
   .empty {
     display: flex; position: absolute; inset: 0; flex-direction: column;
     justify-content: center; align-items: center; background: #141316;
