@@ -111,22 +111,38 @@
   $effect(() => {
     const diag = diagnostics;
     const container = embedEl;
-    if (!debugYoutube || !diag || !container || !theater) return;
+    const screen = theater;
+    if (!debugYoutube || !diag || !container || !screen) return;
 
-    const observer = new ResizeObserver(() => {
+    const view = window.visualViewport;
+    const measure = () => {
       const frame = container.querySelector('iframe') ?? container;
       const rect = frame.getBoundingClientRect();
-      const view = window.visualViewport;
-      const viewportWidth = view?.width ?? window.innerWidth;
-      const left = rect.left - (view?.offsetLeft ?? 0);
+      // Compare two client rects. Safari can already include the pan in rect.left.
+      const bounds = screen.getBoundingClientRect();
       diag.recordEvent('youtube:layout', {
-        viewportWidth, viewportHeight: view?.height ?? window.innerHeight,
-        width: rect.width, height: rect.height, left, right: viewportWidth - left - rect.width,
+        viewportWidth: view?.width ?? window.innerWidth,
+        viewportHeight: view?.height ?? window.innerHeight,
+        offsetLeft: view?.offsetLeft ?? 0, scale: view?.scale ?? 1,
+        theaterLeft: bounds.left, theaterWidth: bounds.width,
+        width: rect.width, height: rect.height,
+        left: rect.left - bounds.left, right: bounds.right - rect.right,
       });
-    });
+    };
+    const observer = new ResizeObserver(measure);
     observer.observe(container);
-    observer.observe(theater);
-    return () => observer.disconnect();
+    observer.observe(screen);
+    let frameId = 0;
+    const onPan = () => {
+      cancelAnimationFrame(frameId);
+      frameId = requestAnimationFrame(measure);
+    };
+    view?.addEventListener('scroll', onPan);
+    return () => {
+      observer.disconnect();
+      view?.removeEventListener('scroll', onPan);
+      cancelAnimationFrame(frameId);
+    };
   });
 
   let waitingParticipants = $derived.by(() => {
@@ -859,8 +875,13 @@
     position: absolute; top: 0; left: 0; right: 0; z-index: 12;
     background: #08080be8; padding-block: 0;
   }
-  /* Center the picture on the whole screen. Only the controls need side insets. */
-  .theater[data-overlay=true][data-source=youtube] { padding-inline: 0; }
+  /* Follow the visible area during a pinch or pan. Only the controls need side insets. */
+  .theater[data-overlay=true][data-source=youtube] {
+    left: var(--vvl, 0px);
+    right: auto;
+    width: var(--vvw, 100%);
+    padding-inline: 0;
+  }
   [data-overlay=true][data-source=youtube] .controls {
     left: var(--safe-left); right: var(--safe-right);
   }

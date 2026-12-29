@@ -143,7 +143,7 @@ test('при просмотре панель скрывается и возвр�
   await expect(controls).toHaveCSS('opacity', '1');
 });
 
-test('YouTube в горизонтальном режиме центрирует кадр 16:9 при повороте и смене высоты Safari', async ({ page }) => {
+test('YouTube центрирует кадр 16:9 при повороте, масштабировании и прокрутке Safari', async ({ page }) => {
   // Exercise the real iframe layout without depending on the external player or a video stream.
   await page.addInitScript(() => {
     Object.defineProperty(document, 'fullscreenEnabled', { value: false });
@@ -193,15 +193,15 @@ test('YouTube в горизонтальном режиме центрирует 
   await page.addStyleTag({ content: ':root { --safe-left: 59px; --safe-right: 59px; --safe-bottom: 21px; }' });
   await page.setViewportSize({ width: 852, height: 310 });
 
-  async function checkFrame(height: number) {
+  async function checkFrame(height: number, width = 852, left = 0) {
     await expect(theater).toHaveAttribute('data-overlay', 'true');
     const expectedHeight = height - 21;
-    const expectedWidth = Math.min(852, expectedHeight * 16 / 9);
+    const expectedWidth = Math.min(width, expectedHeight * 16 / 9);
     for (const element of [image, iframe]) {
       await expect.poll(async () => {
         const rect = await element.boundingBox();
         if (!rect) return Infinity;
-        return Math.abs(rect.x + rect.width / 2 - 852 / 2);
+        return Math.abs(rect.x + rect.width / 2 - (left + width / 2));
       }, { timeout: 3000 }).toBeLessThan(1);
       const rect = (await element.boundingBox())!;
       expect(Math.abs(rect.width - expectedWidth)).toBeLessThan(1);
@@ -230,11 +230,33 @@ test('YouTube в горизонтальном режиме центрирует 
   await page.getByTestId('toggle-chat-btn').click();
   await expect(page.getByTestId('chat')).toBeInViewport();
   await checkFrame(393);
-  await expect.poll(() => page.evaluate(() => {
+  const lastLayout = () => page.evaluate(() => {
     const diag = (window as unknown as {
-      __watchTogetherDiagnostics: { exportReport(): { events: { type: string; data?: { height: number } }[] } };
+      __watchTogetherDiagnostics: { exportReport(): { events: { type: string; data?: Record<string, number> }[] } };
     }).__watchTogetherDiagnostics;
-    return diag.exportReport().events.filter(e => e.type === 'youtube:layout').at(-1)?.data?.height;
-  })).toBe(372);
+    return diag.exportReport().events.filter(e => e.type === 'youtube:layout').at(-1)?.data;
+  });
+  await expect.poll(lastLayout).toMatchObject({ height: 372 });
+  await page.getByTestId('close-chat-btn').click();
+  // iPhone Safari can resize and then pan just the visual viewport.
+  await page.setViewportSize({ width: 896, height: 331 });
+  await checkFrame(331, 896);
+  async function setView(width: number, height: number, offsetLeft: number, event: 'resize' | 'scroll') {
+    await page.evaluate(({ width, height, offsetLeft, event }) => {
+      const view = window.visualViewport!;
+      for (const [key, value] of Object.entries({ width, height, offsetLeft, scale: 896 / width })) {
+        Object.defineProperty(view, key, { configurable: true, value });
+      }
+      view.dispatchEvent(new Event(event));
+    }, { width, height, offsetLeft, event });
+    await expect(page.locator('html')).toHaveCSS('--vvh', height + 'px');
+    await checkFrame(height, width, offsetLeft);
+    await expect.poll(lastLayout).toMatchObject({ viewportWidth: width, theaterWidth: width, offsetLeft });
+    const data = (await lastLayout())!;
+    expect(Math.abs(data.left - data.right)).toBeLessThan(1);
+  }
+  await setView(592, 219, 175, 'resize');
+  await setView(592, 219, 80, 'scroll');
+  await setView(896, 331, 0, 'resize');
   expect(await original!.evaluate(el => el.isConnected)).toBe(true);
 });

@@ -6,6 +6,8 @@ export function followViewport() {
   function refresh() {
     frame = 0;
     const height = view?.height ?? window.innerHeight;
+    root.style.setProperty('--vvw', (view?.width ?? window.innerWidth) + 'px');
+    root.style.setProperty('--vvl', (view?.offsetLeft ?? 0) + 'px');
     root.style.setProperty('--vvh', height + 'px');
     root.style.setProperty('--vvt', (view?.offsetTop ?? 0) + 'px');
     root.toggleAttribute('data-keyboard', window.innerHeight - height > 100 && (view?.scale ?? 1) === 1);
@@ -22,6 +24,8 @@ export function followViewport() {
     window.removeEventListener('resize', queue);
     view?.removeEventListener('resize', queue);
     view?.removeEventListener('scroll', queue);
+    root.style.removeProperty('--vvw');
+    root.style.removeProperty('--vvl');
     root.style.removeProperty('--vvh');
     root.style.removeProperty('--vvt');
     root.removeAttribute('data-keyboard');
