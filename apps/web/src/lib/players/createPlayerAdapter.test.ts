@@ -139,4 +139,40 @@ describe('createLazyPlayerAdapter', () => {
 
     adapter.destroy();
   });
+
+  it('forwards optional onDebug callback to the vk adapter loader', async () => {
+    const vk = new MockConcreteAdapter('vk');
+    const vkLoader = vi.fn(async (_container: HTMLElement, _onDebug?: unknown) => vk);
+    const onDebug = vi.fn();
+
+    const loaders: LazyPlayerLoaders = {
+      html5: vi.fn(async () => new MockConcreteAdapter('html5')),
+      youtube: vi.fn(async () => new MockConcreteAdapter('youtube')),
+      vk: vkLoader as unknown as LazyPlayerLoaders['vk'],
+      rutube: vi.fn(async () => new MockConcreteAdapter('rutube')),
+    };
+
+    const container = {} as HTMLElement;
+    const adapter = createLazyPlayerAdapter(
+      {
+        getVideoElement: () => ({}) as HTMLVideoElement,
+        getEmbedContainer: () => container,
+        onDebug,
+      } as never,
+      loaders,
+    );
+
+    await adapter.load({
+      kind: 'vk',
+      url: 'https://vkvideo.ru/video-123_456',
+      embedUrl: 'https://vkvideo.ru/video_ext.php?oid=-123&id=456&hash=abc',
+      ownerId: '-123',
+      videoId: '456',
+      hash: 'abc',
+      originalInput: 'https://vkvideo.ru/video-123_456',
+    });
+
+    expect(vkLoader).toHaveBeenCalledWith(container, onDebug);
+    adapter.destroy();
+  });
 });

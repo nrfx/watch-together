@@ -28,7 +28,7 @@ type PendingPlay = {
   promise: Promise<void>;
   resolve: () => void;
   reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
 };
 
 type RutubeCommandType = 'player:play' | 'player:pause' | 'player:setCurrentTime';
@@ -188,10 +188,40 @@ export class RutubePlayerAdapter implements PlayerAdapter {
     this.#inAd = next;
     if (next) {
       this.#setBuffering(false);
+      if (this.#pendingPlay) {
+        this.#clearPendingPlayTimer(this.#pendingPlay);
+      }
     } else {
       this.#lastTimeUpdateMs = Date.now();
+      if (this.#pendingPlay) {
+        this.#sendCommand('player:play', {});
+        this.#startPendingPlayTimer(this.#pendingPlay);
+      }
     }
     this.#emit('ad', next);
+  }
+
+  #clearPendingPlayTimer(pending: PendingPlay): void {
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+  }
+
+  #startPendingPlayTimer(pending: PendingPlay): void {
+    this.#clearPendingPlayTimer(pending);
+    if (this.#inAd) return;
+    pending.timer = setTimeout(() => {
+      if (!this.#pendingPlay || this.#pendingPlay.promise !== pending.promise) return;
+      this.#pendingPlay = null;
+      this.#intendedPlaying = false;
+      pending.reject(
+        createDomError(
+          'NotAllowedError',
+          'Браузер заблокировал автозапуск видео Rutube. Нажмите кнопку воспроизведения.',
+        ),
+      );
+    }, this.#autoplayTimeoutMs);
   }
 
   #sendCommand(type: RutubeCommandType, data: Record<string, unknown>): void {
@@ -245,7 +275,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
     if (!this.#pendingPlay) return;
     const pending = this.#pendingPlay;
     this.#pendingPlay = null;
-    clearTimeout(pending.timer);
+    this.#clearPendingPlayTimer(pending);
     pending.resolve();
   }
 
@@ -253,7 +283,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
     if (!this.#pendingPlay) return;
     const pending = this.#pendingPlay;
     this.#pendingPlay = null;
-    clearTimeout(pending.timer);
+    this.#clearPendingPlayTimer(pending);
     pending.reject(createDomError('AbortError', message));
   }
 
@@ -348,6 +378,9 @@ export class RutubePlayerAdapter implements PlayerAdapter {
         if (rawState === 'paused' || rawState === 'pause' || rawState === 'stopped') {
           const nextState: PlaybackStatus = rawState === 'stopped' ? 'stopped' : 'paused';
           this.#setBuffering(false);
+          if (this.#inAd) {
+            return;
+          }
           this.#intendedPlaying = false;
           if (this.#suppressGuardPause) {
             this.#suppressGuardPause = false;
@@ -378,29 +411,32 @@ export class RutubePlayerAdapter implements PlayerAdapter {
         this.#currentTime = Math.max(0, time);
         this.#hasTimeUpdate = true;
 
+        const dtSec =
+          this.#state === 'playing' && !wasBuffering
+            ? Math.max(0, (now - this.#lastTimeUpdateMs) / 1000)
+            : 0;
+        const expected = prevTime + dtSec;
+        this.#lastTimeUpdateMs = now;
+
         if (this.#pendingSeekTarget !== null) {
-          this.#lastTimeUpdateMs = now;
           if (Math.abs(this.#currentTime - this.#pendingSeekTarget) <= SEEK_TOLERANCE_SEC) {
             this.#pendingSeekTarget = null;
             this.#emit('seek', this.#currentTime);
+            return;
           }
-          return;
-        }
-
-        if (hadTimeUpdate) {
-          const dtSec =
-            this.#state === 'playing' && !wasBuffering
-              ? Math.max(0, (now - this.#lastTimeUpdateMs) / 1000)
-              : 0;
-          const expected = prevTime + dtSec;
-          this.#lastTimeUpdateMs = now;
-          if (Math.abs(this.#currentTime - expected) > SEEK_TOLERANCE_SEC) {
+          if (hadTimeUpdate && Math.abs(this.#currentTime - expected) > SEEK_TOLERANCE_SEC) {
+            // User manually scrubbed elsewhere before the pending programmatic seek finished.
+            this.#pendingSeekTarget = null;
+            this.#suppressGuardPause = false;
             this.#emit('seek', this.#currentTime);
+            return;
           }
           return;
         }
 
-        this.#lastTimeUpdateMs = now;
+        if (hadTimeUpdate && Math.abs(this.#currentTime - expected) > SEEK_TOLERANCE_SEC) {
+          this.#emit('seek', this.#currentTime);
+        }
         return;
       }
 
@@ -567,26 +603,18 @@ export class RutubePlayerAdapter implements PlayerAdapter {
       rejectPlay = reject;
     });
 
-    const timer = setTimeout(() => {
-      if (!this.#pendingPlay || this.#pendingPlay.promise !== promise) return;
-      this.#pendingPlay = null;
-      this.#intendedPlaying = false;
-      rejectPlay(
-        createDomError(
-          'NotAllowedError',
-          'Браузер заблокировал автозапуск видео Rutube. Нажмите кнопку воспроизведения.',
-        ),
-      );
-    }, this.#autoplayTimeoutMs);
-
-    this.#pendingPlay = {
+    const pending: PendingPlay = {
       promise,
       resolve: resolvePlay,
       reject: rejectPlay,
-      timer,
+      timer: null,
     };
+    this.#pendingPlay = pending;
 
-    this.#sendCommand('player:play', {});
+    if (!this.#inAd) {
+      this.#startPendingPlayTimer(pending);
+      this.#sendCommand('player:play', {});
+    }
     return promise;
   }
 

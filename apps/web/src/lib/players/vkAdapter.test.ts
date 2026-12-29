@@ -693,6 +693,137 @@ describe('VkPlayerAdapter', () => {
     expect(errors[0]!.code).toBe('VK_INVALID_SOURCE');
     adapter.destroy();
   });
+
+  it('reports ordered VK loading stages, errors, timeouts, iframe_error, and raw postMessage spy via onDebug', async () => {
+    const debugEvents: Array<{ adapter: string; stage: string; details?: Record<string, unknown> }> = [];
+    const onDebug = (evt: { adapter: string; stage: string; details?: Record<string, unknown> }) => {
+      debugEvents.push(evt);
+    };
+
+    const windowListeners = new Set<(event: MessageEvent) => void>();
+    const addSpy = vi.fn((type: string, cb: (event: MessageEvent) => void) => {
+      if (type === 'message') windowListeners.add(cb);
+    });
+    const removeSpy = vi.fn((type: string, cb: (event: MessageEvent) => void) => {
+      if (type === 'message') windowListeners.delete(cb);
+    });
+    Object.assign(window, {
+      addEventListener: addSpy,
+      removeEventListener: removeSpy,
+      location: { origin: 'http://192.168.1.10:5173' },
+      isSecureContext: false,
+    });
+
+    const adapter = createAdapter({ onDebug } as never);
+    const loadPromise = adapter.load(makeVkSource());
+    const iframe = dom.createdIframes[0]!;
+    await flushMicrotasks();
+
+    // Dispatch raw postMessage events from VK origin (non-timeupdate logged, timeupdate skipped).
+    for (const cb of [...windowListeners]) {
+      cb({ origin: 'https://vkvideo.ru', source: null, data: { event: 'timeupdate', time: 1 } } as MessageEvent);
+      cb({ origin: 'https://vkvideo.ru', source: null, data: { event: 'customReady', ok: true } } as MessageEvent);
+    }
+
+    iframe.dispatchEvent(new Event('load'));
+    await flushMicrotasks();
+    players[0]!.emit('inited', { state: 'unstarted', time: 0, duration: 120 });
+    await loadPromise;
+
+    const stages = debugEvents.map((e) => e.stage);
+    for (const expectedStage of [
+      'load_start',
+      'embed_url_built',
+      'iframe_mounted',
+      'api_load_start',
+      'api_loaded',
+      'iframe_load',
+      'player_creating',
+      'player_created',
+      'event_inited',
+      'raw_message',
+    ]) {
+      expect(stages, `expected stage ${expectedStage}`).toContain(expectedStage);
+    }
+    expect(debugEvents.filter((e) => e.stage === 'raw_message')).toHaveLength(1);
+
+    // Invalid source logs embed_url_error.
+    await expect(
+      adapter.load({ kind: 'vk', url: 'https://vkvideo.ru/', originalInput: 'https://vkvideo.ru/' }),
+    ).rejects.toThrow();
+    expect(debugEvents.map((e) => e.stage)).toContain('embed_url_error');
+
+    // iframe error event rejects load() with VK_IFRAME_ERROR and logs iframe_error.
+    const errors: PlayerError[] = [];
+    adapter.on('error', (err) => errors.push(err));
+    const iframeErrLoad = adapter.load(makeVkSource({ videoId: '777' }));
+    const iframeErrExpect = expect(iframeErrLoad).rejects.toThrow(/VK Видео/);
+    dom.createdIframes[dom.createdIframes.length - 1]!.dispatchEvent(new Event('error'));
+    await iframeErrExpect;
+    expect(errors.at(-1)?.code).toBe('VK_IFRAME_ERROR');
+    expect(debugEvents.map((e) => e.stage)).toContain('iframe_error');
+
+    // Init timeout logs init_timeout.
+    const timeoutLoad = adapter.load(makeVkSource({ videoId: '888' }));
+    const timeoutExpect = expect(timeoutLoad).rejects.toThrow(/VK Видео не ответило/);
+    dom.createdIframes[dom.createdIframes.length - 1]!.dispatchEvent(new Event('load'));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(12_000);
+    await timeoutExpect;
+    expect(debugEvents.map((e) => e.stage)).toContain('init_timeout');
+
+    // Play timeout logs play_timeout, autoplaySoundProhibited logs event_autoplay_blocked, error logs event_error.
+    const p = await loadAndInit(adapter, makeVkSource({ videoId: '999' }));
+    const playTimeout = adapter.play();
+    const playTimeoutExpect = expect(playTimeout).rejects.toMatchObject({ name: 'NotAllowedError' });
+    await vi.advanceTimersByTimeAsync(3_500);
+    await playTimeoutExpect;
+    expect(debugEvents.map((e) => e.stage)).toContain('play_timeout');
+
+    const playBlocked = adapter.play();
+    p.emit('autoplaySoundProhibited', { state: 'paused' });
+    await expect(playBlocked).rejects.toMatchObject({ name: 'NotAllowedError' });
+    expect(debugEvents.map((e) => e.stage)).toContain('event_autoplay_blocked');
+
+    p.emit('error', { state: 'error', errorCode: 15 });
+    expect(debugEvents.map((e) => e.stage)).toContain('event_error');
+
+    // Spy message listener must be removed on destroy().
+    adapter.destroy();
+    expect(removeSpy).toHaveBeenCalledWith('message', expect.any(Function));
+    expect(windowListeners.size).toBe(0);
+  });
+
+  it('logs api_load_error and player_init_error via onDebug when loader or factory throws', async () => {
+    const debugEvents: Array<{ adapter: string; stage: string; details?: Record<string, unknown> }> = [];
+    const onDebug = (evt: { adapter: string; stage: string; details?: Record<string, unknown> }) => {
+      debugEvents.push(evt);
+    };
+
+    const failApiAdapter = new VkPlayerAdapter(container as unknown as HTMLElement, {
+      loadApi: () => Promise.reject(new Error('network down')),
+      onDebug,
+    } as never);
+    const p1 = failApiAdapter.load(makeVkSource());
+    const p1Expect = expect(p1).rejects.toThrow(/network down/);
+    dom.createdIframes[0]!.dispatchEvent(new Event('load'));
+    await p1Expect;
+    expect(debugEvents.map((e) => e.stage)).toContain('api_load_error');
+    failApiAdapter.destroy();
+
+    const failInitAdapter = new VkPlayerAdapter(container as unknown as HTMLElement, {
+      loadApi: async () => () => {
+        throw new Error('boom');
+      },
+      onDebug,
+    } as never);
+    const p2 = failInitAdapter.load(makeVkSource());
+    const p2Expect = expect(p2).rejects.toThrow(/boom/);
+    dom.createdIframes[1]!.dispatchEvent(new Event('load'));
+    await p2Expect;
+    expect(debugEvents.map((e) => e.stage)).toContain('player_init_error');
+    failInitAdapter.destroy();
+  });
 });
 
 describe('VkPlayerAdapter default lazy singleton script loader', () => {

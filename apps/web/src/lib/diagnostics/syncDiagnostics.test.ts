@@ -448,4 +448,168 @@ describe('SyncDiagnostics', () => {
     diag.recordEvent('after:destroy');
     expect(diag.exportReport().events.length).toBe(eventsAfterDestroy);
   });
+
+  it('reads time, playback state, effectiveRate, and milestones from embed adapter instead of hidden <video>', () => {
+    let dateMs = 1_700_000_010_000;
+    let perfMs = 100;
+
+    // Hidden/inactive <video> stays stuck at 0 / paused / readyState 0.
+    const hiddenVideo = new FakeVideoElement();
+    hiddenVideo.currentTime = 0;
+    hiddenVideo.paused = true;
+    hiddenVideo.readyState = 0;
+    hiddenVideo.networkState = 0;
+    hiddenVideo.seeking = false;
+
+    let adapterTime = 10;
+    let adapterPaused = true;
+    let adapterReadyState = 4;
+    let adapterSeeking = false;
+    const listeners = new Map<PlayerEventName, Set<Function>>();
+    const embedAdapter: PlayerAdapter = {
+      load: () => Promise.resolve(),
+      play: () => {
+        adapterPaused = false;
+        return Promise.resolve();
+      },
+      pause: () => {
+        adapterPaused = true;
+      },
+      seek: (sec) => {
+        adapterTime = sec;
+      },
+      getTime: () => adapterTime,
+      getDuration: () => 300,
+      getPlaybackState: () => ({
+        paused: adapterPaused,
+        readyState: adapterReadyState,
+        playbackRate: 1,
+        seeking: adapterSeeking,
+      }),
+      on: (event, cb) => {
+        let set = listeners.get(event);
+        if (!set) {
+          set = new Set();
+          listeners.set(event, set);
+        }
+        set.add(cb);
+        return () => set.delete(cb);
+      },
+      destroy: () => {
+        listeners.clear();
+      },
+    };
+    const emitAdapter = <K extends PlayerEventName>(
+      event: K,
+      ...args: Parameters<PlayerEventMap[K]>
+    ) => {
+      for (const cb of listeners.get(event) ?? []) {
+        cb(...args);
+      }
+    };
+
+    const diag = new SyncDiagnostics({
+      roomId: 'room-embed',
+      clientId: 'client-e',
+      clientName: 'Алиса',
+      sampleIntervalMs: 0,
+      dateNowFn: () => dateMs,
+      perfNowFn: () => perfMs,
+      getVisibilityState: () => 'visible',
+    });
+
+    diag.attachClockSync(makeFakeClockSync(() => dateMs, 0, 5));
+    diag.attachVideo(hiddenVideo as unknown as HTMLVideoElement);
+    const wrapped = diag.instrumentAdapter(embedAdapter);
+
+    const ytSource = {
+      kind: 'youtube' as const,
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      videoId: 'dQw4w9WgXcQ',
+      originalInput: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    };
+    diag.recordRoomStateEvent({
+      state: {
+        seq: 1,
+        source: ytSource,
+        playing: true,
+        anchorPositionSec: 10,
+        anchorServerMs: dateMs,
+        rate: 1,
+        waitingFor: [],
+      },
+      serverNowMs: dateMs,
+      reason: 'play',
+    });
+
+    emitAdapter('ready');
+    void wrapped.play();
+    emitAdapter('play');
+
+    let sample = diag.sampleNow();
+    for (let i = 1; i <= 8; i += 1) {
+      dateMs += 500;
+      perfMs += 500;
+      adapterTime = 10 + i * 0.5;
+      sample = diag.sampleNow();
+    }
+
+    expect(sample.actualSec).toBeCloseTo(14, 3);
+    expect(sample.targetSec).toBeCloseTo(14, 3);
+    expect(sample.driftSec).toBeCloseTo(0, 3);
+    expect(sample.paused).toBe(false);
+    expect(sample.readyState).toBe(4);
+    expect(sample.seeking).toBe(false);
+    expect(sample.videoPlaybackRate).toBe(1);
+    expect(sample.networkState).toBeNull();
+    expect(sample.videoDefaultPlaybackRate).toBeNull();
+    expect(sample.effectiveRateEstimate).toBeCloseTo(1.0, 2);
+
+    emitAdapter('seek', 25);
+    emitAdapter('ad', true);
+    emitAdapter('pause');
+
+    const report = diag.exportReport();
+    expect(report.milestones.firstPlayingEvent).not.toBeNull();
+    expect(report.milestones.firstVideoAdvance).not.toBeNull();
+
+    const eventTypes = new Set(report.events.map((e) => e.type));
+    for (const expected of [
+      'adapter:ready',
+      'adapter:play',
+      'adapter:pause',
+      'adapter:seek',
+      'adapter:ad',
+      'video:actual_start',
+    ]) {
+      expect(eventTypes.has(expected), `expected ${expected}`).toBe(true);
+    }
+
+    diag.destroy();
+  });
+
+  it('records adapter debug events such as VK loading stages in JSON export', () => {
+    const diag = new SyncDiagnostics({
+      roomId: 'room-vk',
+      clientId: 'client-v',
+      clientName: 'Боб',
+      sampleIntervalMs: 0,
+      dateNowFn: () => 5_000,
+      perfNowFn: () => 50,
+      getVisibilityState: () => 'visible',
+    });
+
+    diag.recordAdapterDebug({
+      adapter: 'vk',
+      stage: 'iframe_mounted',
+      details: { embedOrigin: 'https://vkvideo.ru', hasHash: true },
+    });
+
+    const report = diag.exportReport();
+    const evt = report.events.find((e) => e.type === 'vk:iframe_mounted');
+    expect(evt).toBeDefined();
+    expect(evt?.data).toEqual({ embedOrigin: 'https://vkvideo.ru', hasHash: true });
+
+    diag.destroy();
+  });
 });

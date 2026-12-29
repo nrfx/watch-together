@@ -445,6 +445,44 @@ describe('YouTubePlayerAdapter', () => {
     adapter.destroy();
   });
 
+  it('resets pending programmatic seek target when user manually seeks elsewhere and emits subsequent seeks', async () => {
+    const { adapter, loadAndReady } = setupHarness();
+    const player = await loadAndReady(makeSource(), (p) => {
+      p.duration = 600;
+      p.currentTime = 10;
+    });
+
+    const seeks: number[] = [];
+    adapter.on('seek', (sec) => seeks.push(sec));
+
+    player.emitState(1); // PLAYING
+    adapter.seek(60);
+    expect(adapter.getPlaybackState().seeking).toBe(true);
+
+    // Smooth pre-seek playback ticks near expected (10 -> 10.3 -> 10.6 -> 10.9) must NOT clear seeking prematurely.
+    player.currentTime = 10.3;
+    await vi.advanceTimersByTimeAsync(300);
+    player.currentTime = 10.6;
+    await vi.advanceTimersByTimeAsync(300);
+    player.currentTime = 10.9;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(adapter.getPlaybackState().seeking).toBe(true);
+    expect(seeks).toEqual([]);
+
+    // User manually scrubs to 200 while programmatic seek(60) never completed.
+    player.currentTime = 200;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(adapter.getPlaybackState().seeking).toBe(false);
+    expect(seeks).toEqual([200]);
+
+    // Subsequent user seek to 320 must also be emitted (not ignored).
+    player.currentTime = 320;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(seeks).toEqual([200, 320]);
+
+    adapter.destroy();
+  });
+
   it('detects manual seeks while paused and playing without false positives during normal playback', async () => {
     const { adapter, loadAndReady } = setupHarness();
     const player = await loadAndReady(makeSource(), (p) => {

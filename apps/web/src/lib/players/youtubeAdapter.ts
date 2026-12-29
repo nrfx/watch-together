@@ -403,22 +403,29 @@ export class YouTubePlayerAdapter implements PlayerAdapter {
     const time = this.#safeGetCurrentTime();
     this.#updateAdHeuristic();
 
-    if (this.#pendingSeekTargetSec !== null) {
-      const target = this.#pendingSeekTargetSec;
-      if (Math.abs(time - target) <= PENDING_SEEK_MATCH_SEC) {
-        this.#pendingSeekTargetSec = null;
-        this.#lastPolledTime = time;
-        this.#emit('seek', time);
-      }
-      // Keep pending target until matched, overwritten, or reset (no short TTL expiry).
-      return;
-    }
-
     const expected =
       this.#playerState === YT_STATE.PLAYING
         ? this.#lastPolledTime + dtSec
         : this.#lastPolledTime;
     this.#lastPolledTime = time;
+
+    if (this.#pendingSeekTargetSec !== null) {
+      const target = this.#pendingSeekTargetSec;
+      if (Math.abs(time - target) <= PENDING_SEEK_MATCH_SEC) {
+        this.#pendingSeekTargetSec = null;
+        this.#emit('seek', time);
+        return;
+      }
+      if (Math.abs(time - expected) > MANUAL_SEEK_THRESHOLD_SEC) {
+        // User manually scrubbed elsewhere before the pending programmatic seek finished.
+        this.#pendingSeekTargetSec = null;
+        this.#suppressNextPausedQuirk = false;
+        this.#emit('seek', time);
+        return;
+      }
+      // Keep pending target on stale pre-seek ticks near expected time.
+      return;
+    }
 
     if (Math.abs(time - expected) > MANUAL_SEEK_THRESHOLD_SEC) {
       this.#emit('seek', time);
@@ -759,6 +766,10 @@ export class YouTubePlayerAdapter implements PlayerAdapter {
     const duration = this.#safeGetDuration();
     const clamped =
       duration > 0.2 ? Math.min(safe, Math.max(0, duration - 0.1)) : safe;
+    if (this.#pendingSeekTargetSec === null) {
+      this.#lastPolledTime = this.#safeGetCurrentTime();
+      this.#lastPollMs = this.#now();
+    }
     this.#pendingSeekTargetSec = clamped;
     this.#player.seekTo(clamped, true);
   }

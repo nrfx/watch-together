@@ -126,9 +126,14 @@ export class SyncController {
   #bindAdapter(): void {
     this.#unsubscribers.push(
       this.#adapter.on('play', () => {
+        const wasAutoplayBlocked = this.#autoplayBlocked;
         this.#autoplayBlocked = false;
         this.#callbacks.onAutoplayBlocked(false);
         if (!this.#state || !this.#state.source || !this.#joinedPlayback) return;
+        if (wasAutoplayBlocked && this.#state.playing) {
+          void this.applyRoomState(this.#state);
+          return;
+        }
         if (this.#echoGuard.shouldSuppress('play')) return;
         if (this.#state.playing) return;
         this.#callbacks.sendCommand({

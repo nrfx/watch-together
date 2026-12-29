@@ -478,8 +478,8 @@ describe('RutubePlayerAdapter', () => {
     );
     expect(adapter.getPlaybackState().seeking).toBe(true);
 
-    // Stale time tick far from pending target is ignored
-    emitFromIframe(iframe, 'player:currentTime', { time: 20 });
+    // Stale pre-seek time tick near previous time (5s) is ignored
+    emitFromIframe(iframe, 'player:currentTime', { time: 5.4 });
     expect(seeks).toEqual([5]);
     expect(adapter.getPlaybackState().seeking).toBe(true);
 
@@ -800,5 +800,124 @@ describe('RutubePlayerAdapter', () => {
     adapter.pause();
     adapter.seek(10);
     expect(iframe.contentWindow!.postMessage).toHaveBeenCalledTimes(postCalls);
+  });
+
+  it('resets pending programmatic seek target when user manually seeks elsewhere and emits subsequent seeks', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const seeks: number[] = [];
+    adapter.on('seek', (t) => seeks.push(t));
+
+    const iframe = await loadAndReady(adapter);
+    emitFromIframe(iframe, 'player:durationChange', { duration: 100 });
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    emitFromIframe(iframe, 'player:currentTime', { time: 5 });
+
+    // Programmatic seek to 99.9 never arrives; player reports a nearby tick first.
+    adapter.seek(120);
+    expect(adapter.getPlaybackState().seeking).toBe(true);
+    vi.advanceTimersByTime(500);
+    emitFromIframe(iframe, 'player:currentTime', { time: 5.5 });
+    expect(adapter.getPlaybackState().seeking).toBe(true);
+    expect(seeks).toEqual([]);
+
+    // User manually seeks to 40 -> must clear pending seek and emit 40.
+    emitFromIframe(iframe, 'player:currentTime', { time: 40 });
+    expect(adapter.getPlaybackState().seeking).toBe(false);
+    expect(seeks).toEqual([40]);
+
+    // Subsequent user seek to 75 -> must also emit 75 (not ignored).
+    emitFromIframe(iframe, 'player:currentTime', { time: 75 });
+    expect(seeks).toEqual([40, 75]);
+
+    adapter.destroy();
+  });
+
+  it('pauses the 3.5s autoplay timeout during ads (adStart and rollState) and resumes it on adEnd/complete', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const iframe = await loadAndReady(adapter);
+
+    // Scenario A: play() started -> adStart arrives at 1s -> 15s ad runs -> adEnd -> playing 1s later resolves.
+    const playA = adapter.play();
+    let rejectedA = false;
+    void playA.catch(() => {
+      rejectedA = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    emitFromIframe(iframe, 'player:adStart');
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(rejectedA).toBe(false);
+
+    emitFromIframe(iframe, 'player:adEnd');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rejectedA).toBe(false);
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    await expect(playA).resolves.toBeUndefined();
+
+    // Pause back down to test rollState timeout after ad ends.
+    emitFromIframe(iframe, 'player:changeState', { state: 'pause' });
+
+    // Scenario B: play() started -> rollState play -> 15s ad -> complete -> no playing for 3.5s rejects exactly at 3.5s.
+    const playB = adapter.play();
+    let rejectedB = false;
+    const rejectCheckB = expect(playB).rejects.toMatchObject({ name: 'NotAllowedError' });
+    void playB.catch(() => {
+      rejectedB = true;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    emitFromIframe(iframe, 'player:rollState', { type: 'preroll', state: 'play' });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(rejectedB).toBe(false);
+
+    emitFromIframe(iframe, 'player:rollState', { type: 'preroll', state: 'complete' });
+    await vi.advanceTimersByTimeAsync(3_499);
+    expect(rejectedB).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejectCheckB;
+
+    adapter.destroy();
+  });
+
+  it('defers autoplay timer and player:play when play() is called during an active ad and suppresses pause events during ads', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const pauses: number[] = [];
+    adapter.on('pause', () => pauses.push(1));
+
+    const iframe = await loadAndReady(adapter);
+    const spy = iframe.contentWindow!.postMessage;
+
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    emitFromIframe(iframe, 'player:adStart');
+
+    // Mid-roll pause emitted during active ad must not escape to the room.
+    emitFromIframe(iframe, 'player:changeState', { state: 'pause' });
+    expect(pauses).toEqual([]);
+
+    // Call play() while ad is still active (after state reset to idle/paused by pausing manually).
+    emitFromIframe(iframe, 'player:adEnd');
+    emitFromIframe(iframe, 'player:changeState', { state: 'pause' });
+    expect(pauses).toEqual([1]);
+
+    emitFromIframe(iframe, 'player:adStart');
+    const callsBeforePlay = spy.mock.calls.length;
+    const playPromise = adapter.play();
+    let rejected = false;
+    void playPromise.catch(() => {
+      rejected = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(rejected).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(callsBeforePlay);
+
+    emitFromIframe(iframe, 'player:adEnd');
+    expect(spy).toHaveBeenLastCalledWith(
+      JSON.stringify({ type: 'player:play', data: {} }),
+      'https://rutube.ru',
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    await expect(playPromise).resolves.toBeUndefined();
+
+    adapter.destroy();
   });
 });

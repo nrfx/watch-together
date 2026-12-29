@@ -872,5 +872,58 @@ describe('SyncController lead-compensated seek sync (0.3-0.5s play/seek delay mo
 
     ctrl.destroy();
   });
+
+  it('seeks to current room target when user presses play inside embed after autoplayBlocked', async () => {
+    const now = 70_000;
+    const adapter = new DeferredFakeAdapter();
+    const autoplayEvents: boolean[] = [];
+    const sentCommands: SyncCommand[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: (cmd) => sentCommands.push(cmd),
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: (blocked) => autoplayEvents.push(blocked),
+        onError: () => {},
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const playingState: RoomState = {
+      seq: 1,
+      source,
+      playing: true,
+      anchorPositionSec: 40,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.joinPlayback();
+    void ctrl.applyRoomState(playingState);
+    await flushMicrotasks();
+
+    // Simulate autoplay block while player stays at 0s.
+    adapter.time = 0;
+    adapter.rejectPendingPlay(
+      Object.assign(new Error('not allowed'), { name: 'NotAllowedError' }),
+    );
+    await flushMicrotasks();
+    expect(autoplayEvents).toContain(true);
+    sentCommands.length = 0;
+
+    // User clicks Play directly inside the embed iframe.
+    adapter.emit('play');
+    await flushMicrotasks();
+
+    expect(autoplayEvents.at(-1)).toBe(false);
+    expect(Math.abs(adapter.time - 40)).toBeLessThan(0.5);
+    expect(sentCommands).toEqual([]);
+
+    ctrl.destroy();
+  });
 });
 

@@ -25,6 +25,14 @@ export type PlayerPlaybackState = {
   seeking?: boolean;
 };
 
+export type PlayerDebugEvent = {
+  adapter: 'html5' | 'youtube' | 'vk' | 'rutube';
+  stage: string;
+  details?: Record<string, unknown>;
+};
+
+export type PlayerDebugLogger = (event: PlayerDebugEvent) => void;
+
 export interface PlayerAdapter {
   load(source: VideoSource): Promise<void>;
   play(): Promise<void>;

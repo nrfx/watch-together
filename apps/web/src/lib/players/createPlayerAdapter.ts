@@ -1,6 +1,7 @@
 import type { VideoSource, VideoSourceKind } from '@watch-together/shared';
 import type {
   PlayerAdapter,
+  PlayerDebugLogger,
   PlayerEventMap,
   PlayerEventName,
   PlayerPlaybackState,
@@ -11,12 +12,13 @@ export type AdapterFamily = 'html5' | 'youtube' | 'vk' | 'rutube';
 export type LazyPlayerTargets = {
   getVideoElement: () => HTMLVideoElement | null;
   getEmbedContainer: () => HTMLElement | null;
+  onDebug?: PlayerDebugLogger;
 };
 
 export type LazyPlayerLoaders = {
   html5: (video: HTMLVideoElement) => Promise<PlayerAdapter>;
   youtube: (container: HTMLElement) => Promise<PlayerAdapter>;
-  vk: (container: HTMLElement) => Promise<PlayerAdapter>;
+  vk: (container: HTMLElement, onDebug?: PlayerDebugLogger) => Promise<PlayerAdapter>;
   rutube: (container: HTMLElement) => Promise<PlayerAdapter>;
 };
 
@@ -29,9 +31,9 @@ const defaultLoaders: LazyPlayerLoaders = {
     const { YouTubePlayerAdapter } = await import('./youtubeAdapter');
     return new YouTubePlayerAdapter(container);
   },
-  async vk(container) {
+  async vk(container, onDebug) {
     const { VkPlayerAdapter } = await import('./vkAdapter');
-    return new VkPlayerAdapter(container);
+    return new VkPlayerAdapter(container, onDebug ? { onDebug } : undefined);
   },
   async rutube(container) {
     const { RutubePlayerAdapter } = await import('./rutubeAdapter');
@@ -127,6 +129,9 @@ export function createLazyPlayerAdapter(
     const container = targets.getEmbedContainer();
     if (!container) {
       throw new Error('Контейнер для встроенного плеера недоступен.');
+    }
+    if (family === 'vk') {
+      return loaders.vk(container, targets.onDebug);
     }
     return loaders[family](container);
   }

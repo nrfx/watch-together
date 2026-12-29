@@ -132,13 +132,15 @@
 
   function ensurePlayerController(): boolean {
     if (!videoEl || !socket || !clockSync || !clockSynced || controller) return false;
+    const diag = diagnostics;
     const rawAdapter = createLazyPlayerAdapter({
       getVideoElement: () => videoEl,
       getEmbedContainer: () => embedEl,
+      onDebug: diag ? (evt) => diag.recordAdapterDebug(evt) : undefined,
     });
-    if (diagnostics) {
-      diagnostics.attachVideo(videoEl);
-      adapter = diagnostics.instrumentAdapter(rawAdapter);
+    if (diag) {
+      diag.attachVideo(videoEl);
+      adapter = diag.instrumentAdapter(rawAdapter);
     } else {
       adapter = rawAdapter;
     }

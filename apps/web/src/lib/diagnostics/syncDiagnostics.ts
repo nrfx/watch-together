@@ -6,7 +6,7 @@ import {
   type SyncCommand,
   type SyncCommandAck,
 } from '@watch-together/shared';
-import type { PlayerAdapter } from '../players/types';
+import type { PlayerAdapter, PlayerDebugEvent } from '../players/types';
 import type { ClockSync } from '../sync/clockSync';
 import type { SyncTelemetry } from '../sync/syncController';
 import { EffectiveRateEstimator } from './effectiveRate';
@@ -196,9 +196,10 @@ export class SyncDiagnostics {
   #sampleTimer: ReturnType<typeof setInterval> | null = null;
   #clockSync: ClockSync | null = null;
   #video: HTMLVideoElement | null = null;
+  #adapter: PlayerAdapter | null = null;
   #roomState: RoomState | null = null;
   #videoCleanups: Array<() => void> = [];
-  #adapterBufferingUnsub: (() => void) | null = null;
+  #adapterUnsubs: Array<() => void> = [];
   #destroyed = false;
 
   #requestedRate = 1;
@@ -348,10 +349,64 @@ export class SyncDiagnostics {
     };
   }
 
+  #isHtml5VideoActive(): boolean {
+    if (!this.#video) return false;
+    const kind = this.#roomState?.source?.kind;
+    if (!kind) return true;
+    return kind === 'html5' || kind === 'hls';
+  }
+
   #getActualSec(): number | null {
+    if (this.#adapter) {
+      const value = this.#adapter.getTime();
+      return Number.isFinite(value) ? round4(value) : null;
+    }
     if (!this.#video) return null;
     const value = this.#video.currentTime;
     return Number.isFinite(value) ? round4(value) : null;
+  }
+
+  #getPlaybackState(): {
+    paused: boolean | null;
+    readyState: number | null;
+    seeking: boolean | null;
+    videoPlaybackRate: number | null;
+    videoDefaultPlaybackRate: number | null;
+    networkState: number | null;
+  } {
+    const html5Active = this.#isHtml5VideoActive();
+    const video = this.#video;
+    const adapterState = this.#adapter?.getPlaybackState?.();
+    if (adapterState) {
+      return {
+        paused: adapterState.paused,
+        readyState: adapterState.readyState,
+        seeking: Boolean(adapterState.seeking),
+        videoPlaybackRate: Number.isFinite(adapterState.playbackRate)
+          ? round4(adapterState.playbackRate)
+          : null,
+        videoDefaultPlaybackRate:
+          html5Active && video && Number.isFinite(video.defaultPlaybackRate)
+            ? round4(video.defaultPlaybackRate)
+            : null,
+        networkState: html5Active && video ? video.networkState : null,
+      };
+    }
+
+    return {
+      paused: video ? video.paused : null,
+      readyState: video ? video.readyState : null,
+      seeking: video ? video.seeking : null,
+      videoPlaybackRate:
+        video && Number.isFinite(video.playbackRate)
+          ? round4(video.playbackRate)
+          : null,
+      videoDefaultPlaybackRate:
+        html5Active && video && Number.isFinite(video.defaultPlaybackRate)
+          ? round4(video.defaultPlaybackRate)
+          : null,
+      networkState: html5Active && video ? video.networkState : null,
+    };
   }
 
   #getTargetSec(serverNowMs: number | null): number | null {
@@ -368,8 +423,8 @@ export class SyncDiagnostics {
       targetSec !== null && actualSec !== null
         ? round4(targetSec - actualSec)
         : null;
+    const playback = this.#getPlaybackState();
 
-    const video = this.#video;
     return {
       targetSec,
       actualSec,
@@ -377,19 +432,13 @@ export class SyncDiagnostics {
       leadSec: this.#leadSec,
       leadSamplesCount: this.#leadSamplesCount,
       requestedRate: round4(this.#requestedRate),
-      videoPlaybackRate:
-        video && Number.isFinite(video.playbackRate)
-          ? round4(video.playbackRate)
-          : null,
-      videoDefaultPlaybackRate:
-        video && Number.isFinite(video.defaultPlaybackRate)
-          ? round4(video.defaultPlaybackRate)
-          : null,
+      videoPlaybackRate: playback.videoPlaybackRate,
+      videoDefaultPlaybackRate: playback.videoDefaultPlaybackRate,
       effectiveRateEstimate: this.#effectiveRateEstimator.getEstimate(),
-      readyState: video ? video.readyState : null,
-      networkState: video ? video.networkState : null,
-      paused: video ? video.paused : null,
-      seeking: video ? video.seeking : null,
+      readyState: playback.readyState,
+      networkState: playback.networkState,
+      paused: playback.paused,
+      seeking: playback.seeking,
       buffering: this.#buffering,
       reportedBuffering: this.#reportedBuffering,
       visibilityState: this.#getVisibilityState(),
@@ -399,20 +448,19 @@ export class SyncDiagnostics {
   #armActualStart(perfNowMs: number): void {
     if (this.#awaitingActualStart) return;
     this.#awaitingActualStart = true;
-    this.#actualStartBaselineSec =
-      this.#video && Number.isFinite(this.#video.currentTime)
-        ? this.#video.currentTime
-        : 0;
+    const current = this.#getActualSec();
+    this.#actualStartBaselineSec = current !== null ? current : 0;
     this.#actualStartPlayPerfMs = perfNowMs;
     this.#actualStartPlayingPerfMs = null;
   }
 
   #checkActualStart(perfNowMs: number): void {
-    if (!this.#awaitingActualStart || !this.#video) return;
-    if (this.#video.paused || this.#video.seeking) return;
+    if (!this.#awaitingActualStart) return;
+    const playback = this.#getPlaybackState();
+    if (playback.paused !== false || playback.seeking === true) return;
 
-    const currentSec = this.#video.currentTime;
-    if (!Number.isFinite(currentSec)) return;
+    const currentSec = this.#getActualSec();
+    if (currentSec === null) return;
 
     const delta = currentSec - this.#actualStartBaselineSec;
     if (delta > 0.01 && delta < 5.0) {
@@ -526,16 +574,66 @@ export class SyncDiagnostics {
     });
   }
 
-  instrumentAdapter(inner: PlayerAdapter): PlayerAdapter {
-    if (this.#adapterBufferingUnsub) {
-      this.#adapterBufferingUnsub();
-      this.#adapterBufferingUnsub = null;
+  #detachAdapter(): void {
+    for (const unsub of this.#adapterUnsubs) {
+      unsub();
     }
+    this.#adapterUnsubs = [];
+    this.#adapter = null;
+  }
 
-    this.#adapterBufferingUnsub = inner.on('buffering', (isBuffering) => {
-      this.#buffering = isBuffering;
-      this.recordEvent('adapter:buffering', { buffering: isBuffering });
-    });
+  instrumentAdapter(inner: PlayerAdapter): PlayerAdapter {
+    this.#detachAdapter();
+    this.#adapter = inner;
+
+    this.#adapterUnsubs.push(
+      inner.on('ready', () => {
+        this.recordEvent('adapter:ready');
+      }),
+      inner.on('play', () => {
+        const perfNowMs = round2(this.#perfNowFn());
+        if (!this.#isHtml5VideoActive()) {
+          this.#setMilestone('firstPlayingEvent', {
+            readyState: this.#getPlaybackState().readyState,
+            actualSec: this.#getActualSec(),
+          });
+          if (this.#awaitingActualStart && this.#actualStartPlayingPerfMs === null) {
+            this.#actualStartPlayingPerfMs = perfNowMs;
+          }
+        }
+        this.recordEvent('adapter:play');
+      }),
+      inner.on('pause', () => {
+        if (!this.#isHtml5VideoActive()) {
+          this.#awaitingActualStart = false;
+          this.#actualStartPlayPerfMs = null;
+          this.#actualStartPlayingPerfMs = null;
+          this.#effectiveRateEstimator.reset();
+        }
+        this.recordEvent('adapter:pause');
+      }),
+      inner.on('seek', (timeSec) => {
+        if (!this.#isHtml5VideoActive()) {
+          this.#effectiveRateEstimator.reset();
+          if (this.#awaitingActualStart && Number.isFinite(timeSec)) {
+            this.#actualStartBaselineSec = timeSec;
+          }
+        }
+        this.recordEvent('adapter:seek', {
+          timeSec: Number.isFinite(timeSec) ? round4(timeSec) : null,
+        });
+      }),
+      inner.on('buffering', (isBuffering) => {
+        this.#buffering = isBuffering;
+        this.recordEvent('adapter:buffering', { buffering: isBuffering });
+      }),
+      inner.on('ad', (isAd) => {
+        this.recordEvent('adapter:ad', { inAd: isAd });
+      }),
+      inner.on('ended', () => {
+        this.recordEvent('adapter:ended');
+      }),
+    );
 
     const diag = this;
 
@@ -566,7 +664,7 @@ export class SyncDiagnostics {
       play() {
         const perfNowMs = round2(diag.#perfNowFn());
         diag.#setMilestone('firstPlayCommandApplied', {
-          readyState: diag.#video ? diag.#video.readyState : null,
+          readyState: diag.#getPlaybackState().readyState,
           actualSec: diag.#getActualSec(),
         });
         diag.#armActualStart(perfNowMs);
@@ -616,10 +714,7 @@ export class SyncDiagnostics {
       },
 
       destroy() {
-        if (diag.#adapterBufferingUnsub) {
-          diag.#adapterBufferingUnsub();
-          diag.#adapterBufferingUnsub = null;
-        }
+        diag.#detachAdapter();
         inner.destroy();
       },
     };
@@ -658,16 +753,15 @@ export class SyncDiagnostics {
 
   sampleNow(): DiagnosticSample {
     const clock = this.#clockFields();
-    if (this.#video) {
-      if (this.#video.paused || this.#video.seeking) {
-        this.#effectiveRateEstimator.reset();
-      } else {
-        const actualSec = this.#video.currentTime;
-        if (Number.isFinite(actualSec)) {
-          this.#effectiveRateEstimator.push(clock.perfNowMs, actualSec);
-          this.#checkActualStart(clock.perfNowMs);
-        }
+    const playback = this.#getPlaybackState();
+    if (playback.paused === false && playback.seeking !== true) {
+      const actualSec = this.#getActualSec();
+      if (actualSec !== null) {
+        this.#effectiveRateEstimator.push(clock.perfNowMs, actualSec);
+        this.#checkActualStart(clock.perfNowMs);
       }
+    } else if (this.#adapter || this.#video) {
+      this.#effectiveRateEstimator.reset();
     }
 
     const snapshot = this.#buildSnapshot(clock.serverNowMs);
@@ -850,12 +944,16 @@ export class SyncDiagnostics {
     const clock = this.#clockFields();
     const details = {
       clockSyncCompletedYet: this.#milestones.firstClockSyncCompleted !== null,
-      readyState: this.#video ? this.#video.readyState : null,
+      readyState: this.#getPlaybackState().readyState,
       actualSec: this.#getActualSec(),
       targetSec: this.#getTargetSec(clock.serverNowMs),
     };
     this.#setMilestone('joinedPlaybackClicked', details);
     this.recordEvent('user:join_playback', details);
+  }
+
+  recordAdapterDebug(event: PlayerDebugEvent): void {
+    this.recordEvent(`${event.adapter}:${event.stage}`, event.details);
   }
 
   recordCommandSent(cmd: SyncCommand): void {
@@ -966,10 +1064,7 @@ export class SyncDiagnostics {
 
   detachMedia(): void {
     this.#detachVideo();
-    if (this.#adapterBufferingUnsub) {
-      this.#adapterBufferingUnsub();
-      this.#adapterBufferingUnsub = null;
-    }
+    this.#detachAdapter();
     this.#clockSync = null;
     this.#effectiveRateEstimator.reset();
     this.#awaitingActualStart = false;
