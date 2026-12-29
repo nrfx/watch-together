@@ -71,6 +71,8 @@
   let clockSync: ClockSync | null = null;
   let adapter: PlayerAdapter | null = null;
   let controller: SyncController | null = null;
+  let clockSynced = $state(false);
+  let initialClockSyncPromise: Promise<{ offsetMs: number; minRttMs: number }> | null = null;
 
   type DiagnosticsWindow = Window & {
     __watchTogetherDiagnostics?: SyncDiagnostics;
@@ -120,13 +122,15 @@
     adapter = null;
     clockSync?.stop();
     clockSync = null;
+    clockSynced = false;
+    initialClockSyncPromise = null;
     diagnostics?.detachMedia();
     socket?.disconnect();
     socket = null;
   }
 
-  function ensurePlayerController(): void {
-    if (!videoEl || !socket || !clockSync || controller) return;
+  function ensurePlayerController(): boolean {
+    if (!videoEl || !socket || !clockSync || !clockSynced || controller) return false;
     if (diagnostics) {
       diagnostics.attachVideo(videoEl);
       adapter = diagnostics.instrumentAdapter(new Html5PlayerAdapter(videoEl));
@@ -180,6 +184,7 @@
     if (roomState) {
       void controller.applyRoomState(roomState);
     }
+    return true;
   }
 
   function joinSocketRoom(pwd?: string): void {
@@ -212,8 +217,12 @@
         participants = ack.snapshot.participants;
         sourceInput = ack.snapshot.state.source?.url ?? '';
 
+        const currentClockSync = clockSync;
         const syncStartPerf = diagnostics ? performance.now() : 0;
-        void clockSync?.syncNow().then((result) => {
+        const syncPromise = clockSync?.syncNow() ?? null;
+        initialClockSyncPromise = syncPromise;
+        void syncPromise?.then((result) => {
+          if (clockSync !== currentClockSync) return;
           if (diagnostics && result) {
             diagnostics.recordClockSyncCompleted(
               'room_join',
@@ -221,13 +230,17 @@
               performance.now() - syncStartPerf,
             );
           }
+          clockSynced = true;
           clockSync?.startPeriodic();
-          ensurePlayerController();
-          if (roomState) {
+          const created = ensurePlayerController();
+          if (!created && roomState) {
             void controller?.applyRoomState(roomState);
           }
           if (joinedPlayback) {
             socket?.emit('participant:watching', { watching: true });
+            if (controller && !controller.isJoinedPlayback()) {
+              void controller.joinPlayback();
+            }
           }
         });
       },
@@ -317,8 +330,10 @@
       if (payload.reason === 'continue_without_waiting') {
         holding = false;
       }
-      ensurePlayerController();
-      void controller?.applyRoomState(payload.state);
+      if (clockSynced) {
+        ensurePlayerController();
+        void controller?.applyRoomState(payload.state);
+      }
     });
 
     socket.on('room:participants', (payload) => {
@@ -394,18 +409,24 @@
     connectSocket(pwd);
   }
 
-  function handleLoadSource(rawUrl: string): void {
+  async function handleLoadSource(rawUrl: string): Promise<void> {
     sourceError = '';
     const parsed = parseVideoUrl(rawUrl);
     if (!parsed.ok) {
       sourceError = parsed.error;
       return;
     }
+    if (!clockSynced && initialClockSyncPromise) {
+      await initialClockSyncPromise;
+    }
     ensurePlayerController();
     controller?.userLoad(parsed.source);
   }
 
   async function handleJoinPlayback(): Promise<void> {
+    if (!clockSynced && initialClockSyncPromise) {
+      await initialClockSyncPromise;
+    }
     ensurePlayerController();
     diagnostics?.recordJoinPlaybackClicked();
     joinedPlayback = true;
@@ -457,7 +478,7 @@
   }
 
   $effect(() => {
-    if (videoEl && joinedRoom && socket && clockSync && !controller) {
+    if (videoEl && joinedRoom && clockSynced && socket && clockSync && !controller) {
       ensurePlayerController();
     }
   });

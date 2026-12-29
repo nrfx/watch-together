@@ -18,6 +18,12 @@ export type PlayerEventMap = {
 
 export type PlayerEventName = keyof PlayerEventMap;
 
+export type PlayerPlaybackState = {
+  paused: boolean;
+  readyState: number;
+  playbackRate: number;
+};
+
 export interface PlayerAdapter {
   load(source: VideoSource): Promise<void>;
   play(): Promise<void>;
@@ -26,6 +32,7 @@ export interface PlayerAdapter {
   getTime(): number;
   getDuration(): number;
   setRate?(rate: number): void;
+  getPlaybackState?(): PlayerPlaybackState;
   on<K extends PlayerEventName>(event: K, cb: PlayerEventMap[K]): () => void;
   destroy(): void;
 }

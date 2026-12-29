@@ -284,3 +284,468 @@ describe('SyncController pending play() race handling', () => {
     ctrl.destroy();
   });
 });
+
+class DelayedFakeAdapter implements PlayerAdapter {
+  time = 0;
+  duration = 300;
+  rate = 1;
+  paused = true;
+  readyState = 4;
+  seekCalls: Array<{ sec: number; atMs: number }> = [];
+  setRateCalls: Array<{ rate: number; atMs: number }> = [];
+  playCalls = 0;
+  pauseCalls = 0;
+  #pendingDelayMs = 0;
+  #delays: number[];
+  #delayIdx = 0;
+  #nowFn: () => number;
+  #listeners = new Map<PlayerEventName, Set<Function>>();
+
+  constructor(nowFn: () => number, delaysSec: number[]) {
+    this.#nowFn = nowFn;
+    this.#delays = delaysSec;
+  }
+
+  #nextDelayMs(): number {
+    const fallback = this.#delays[this.#delays.length - 1] ?? 0;
+    const sec = this.#delays[this.#delayIdx] ?? fallback;
+    this.#delayIdx += 1;
+    return sec * 1_000;
+  }
+
+  advance(dtMs: number): void {
+    if (this.paused || dtMs <= 0) return;
+    const consumed = Math.min(this.#pendingDelayMs, dtMs);
+    this.#pendingDelayMs -= consumed;
+    const movingMs = dtMs - consumed;
+    if (movingMs > 0) {
+      this.time = Math.min(this.duration, this.time + (movingMs / 1_000) * this.rate);
+    }
+  }
+
+  async load(): Promise<void> {
+    this.time = 0;
+    this.paused = true;
+    this.#pendingDelayMs = 0;
+    this.emit('ready');
+  }
+
+  play(): Promise<void> {
+    this.playCalls += 1;
+    if (this.paused) {
+      this.paused = false;
+      this.#pendingDelayMs = this.#nextDelayMs();
+    }
+    return Promise.resolve();
+  }
+
+  pause(): void {
+    this.pauseCalls += 1;
+    this.paused = true;
+    this.#pendingDelayMs = 0;
+  }
+
+  seek(sec: number): void {
+    this.seekCalls.push({ sec, atMs: this.#nowFn() });
+    this.time = sec;
+    if (!this.paused) {
+      this.#pendingDelayMs = this.#nextDelayMs();
+    }
+  }
+
+  getTime(): number {
+    return this.time;
+  }
+
+  getDuration(): number {
+    return this.duration;
+  }
+
+  setRate(rate: number): void {
+    this.setRateCalls.push({ rate, atMs: this.#nowFn() });
+    this.rate = rate;
+  }
+
+  getPlaybackState(): { paused: boolean; readyState: number; playbackRate: number } {
+    return {
+      paused: this.paused,
+      readyState: this.readyState,
+      playbackRate: this.rate,
+    };
+  }
+
+  on<K extends PlayerEventName>(event: K, cb: PlayerEventMap[K]): () => void {
+    let set = this.#listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.#listeners.set(event, set);
+    }
+    set.add(cb);
+    return () => set.delete(cb);
+  }
+
+  emit<K extends PlayerEventName>(
+    event: K,
+    ...args: Parameters<PlayerEventMap[K]>
+  ): void {
+    for (const cb of this.#listeners.get(event) ?? []) {
+      cb(...args);
+    }
+  }
+
+  destroy(): void {
+    this.#listeners.clear();
+  }
+}
+
+describe('SyncController lead-compensated seek sync (0.3-0.5s play/seek delay model)', () => {
+  it('measures 0.42s lag at 1.5s on first unmeasured play, applies one corrective seek, and never calls setRate over 120s', async () => {
+    let now = 10_000;
+    // Consistent 0.42s delay on play() and playing seek(), matching the 0.3-0.5s device model.
+    const adapter = new DelayedFakeAdapter(() => now, [0.42]);
+    let lastTelemetry: Record<string, unknown> | null = null;
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onTelemetry: (t) => {
+          lastTelemetry = t as unknown as Record<string, unknown>;
+        },
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const loadedState: RoomState = {
+      seq: 1,
+      source,
+      playing: false,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(loadedState);
+    await ctrl.joinPlayback();
+    adapter.seekCalls.length = 0;
+
+    const playingState: RoomState = {
+      ...loadedState,
+      seq: 2,
+      playing: true,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+    };
+    await ctrl.applyRoomState(playingState);
+    await flushMicrotasks();
+
+    // Advance 1.5s in 100ms steps checking drift every 500ms.
+    for (let elapsed = 0; elapsed < 1_500; elapsed += 100) {
+      now += 100;
+      adapter.advance(100);
+      if ((elapsed + 100) % 500 === 0) {
+        ctrl.checkDriftNow();
+      }
+    }
+
+    // At t = 1.5s, unmeasured drift (~0.42s > 0.25s) triggers ONE corrective seek to target + drift (~1.92s).
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect(adapter.seekCalls[0]?.sec ?? 0).toBeCloseTo(1.92, 2);
+    expect(lastTelemetry?.leadMeasured).toBe(true);
+    expect((lastTelemetry?.leadSec as number) ?? 0).toBeCloseTo(0.42, 2);
+    expect(adapter.setRateCalls).toHaveLength(0);
+
+    // Next 120s of playback: |drift| < 0.05s, zero extra seeks, zero setRate calls.
+    for (let elapsed = 0; elapsed < 120_000; elapsed += 1_000) {
+      now += 1_000;
+      adapter.advance(1_000);
+      ctrl.checkDriftNow();
+    }
+
+    expect(Math.abs((lastTelemetry?.driftSec as number) ?? 99)).toBeLessThan(0.05);
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect(adapter.setRateCalls).toHaveLength(0);
+
+    ctrl.destroy();
+  });
+
+  it('compensates subsequent plays and seeks with rolling median lead across 0.30-0.50s delays without double-counting, while paused seek uses exact target', async () => {
+    let now = 20_000;
+    const delays = [0.35, 0.45, 0.38, 0.50, 0.32];
+    const adapter = new DelayedFakeAdapter(() => now, delays);
+    let lastTelemetry: Record<string, unknown> | null = null;
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onTelemetry: (t) => {
+          lastTelemetry = t as unknown as Record<string, unknown>;
+        },
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const advanceWithChecks = (ms: number) => {
+      for (let e = 0; e < ms; e += 100) {
+        now += 100;
+        adapter.advance(100);
+        if ((e + 100) % 500 === 0) {
+          ctrl.checkDriftNow();
+        }
+      }
+    };
+
+    const baseState: RoomState = {
+      seq: 1,
+      source,
+      playing: false,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(baseState);
+    await ctrl.joinPlayback();
+    adapter.seekCalls.length = 0;
+
+    // 1st play (unmeasured, delay=0.35s): at 1.5s records 0.35s and applies one-shot seek (delay=0.45s).
+    await ctrl.applyRoomState({
+      ...baseState,
+      seq: 2,
+      playing: true,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    advanceWithChecks(1_500);
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect((lastTelemetry?.leadSec as number) ?? 0).toBeCloseTo(0.35, 2);
+
+    // Passive follow-up at +1.5s records observedLag = 0.35 + (0.45 - 0.35) = 0.45 -> median([0.35, 0.45]) = 0.40s.
+    advanceWithChecks(1_500);
+    expect((lastTelemetry?.leadSec as number) ?? 0).toBeCloseTo(0.4, 2);
+
+    // 2nd seek while playing (delay=0.38s): must seek directly to target + 0.40s.
+    adapter.seekCalls.length = 0;
+    await ctrl.applyRoomState({
+      ...baseState,
+      seq: 3,
+      playing: true,
+      anchorPositionSec: 50,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect(adapter.seekCalls[0]?.sec ?? 0).toBeCloseTo(50.4, 2);
+    advanceWithChecks(1_500);
+    // Residual after settling: target=51.5, actual=50.4 + (1.5-0.38) = 51.52 -> drift ≈ -0.02s!
+    expect(Math.abs((lastTelemetry?.driftSec as number) ?? 99)).toBeLessThan(0.1);
+    // No double-counting: observedLag = 0.40 + (-0.02) = 0.38 -> median([0.35, 0.38, 0.45]) = 0.38s.
+    expect((lastTelemetry?.leadSec as number) ?? 0).toBeCloseTo(0.38, 2);
+    expect(adapter.seekCalls).toHaveLength(1);
+
+    // Pause, then seek while paused to 100s: must land on EXACT 100.0 (NO + lead).
+    await ctrl.applyRoomState({
+      ...baseState,
+      seq: 4,
+      playing: false,
+      anchorPositionSec: 51.5,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    adapter.seekCalls.length = 0;
+    await ctrl.applyRoomState({
+      ...baseState,
+      seq: 5,
+      playing: false,
+      anchorPositionSec: 100,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect(adapter.seekCalls[0]?.sec ?? 0).toBeCloseTo(100, 2);
+
+    // Resume playing from 100s (delay=0.50s): must seek to target + 0.38s.
+    adapter.seekCalls.length = 0;
+    await ctrl.applyRoomState({
+      ...baseState,
+      seq: 6,
+      playing: true,
+      anchorPositionSec: 100,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect(adapter.seekCalls[0]?.sec ?? 0).toBeCloseTo(100.38, 2);
+    advanceWithChecks(1_500);
+    // Residual: 0.38 - 0.50 = -0.12s -> well under 0.20s, zero extra seeks!
+    expect(Math.abs((lastTelemetry?.driftSec as number) ?? 99)).toBeLessThan(0.2);
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect((lastTelemetry?.leadSec as number) ?? 0).toBeCloseTo(0.415, 2); // median([0.35, 0.38, 0.45, 0.50])
+
+    // 3rd seek while playing (delay=0.32s): uses median 0.415s directly.
+    adapter.seekCalls.length = 0;
+    await ctrl.applyRoomState({
+      ...baseState,
+      seq: 7,
+      playing: true,
+      anchorPositionSec: 150,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect(adapter.seekCalls[0]?.sec ?? 0).toBeCloseTo(150.415, 2);
+    advanceWithChecks(1_500);
+    expect(Math.abs((lastTelemetry?.driftSec as number) ?? 99)).toBeLessThan(0.2);
+    expect(adapter.seekCalls).toHaveLength(1);
+    expect(adapter.setRateCalls).toHaveLength(0);
+
+    ctrl.destroy();
+  });
+
+  it('seeks in steady state only when |drift| > 0.35s for > 3s and at most once per 10s, with zero setRate calls', async () => {
+    let now = 30_000;
+    const adapter = new DelayedFakeAdapter(() => now, [0.0]);
+    let lastTelemetry: Record<string, unknown> | null = null;
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onTelemetry: (t) => {
+          lastTelemetry = t as unknown as Record<string, unknown>;
+        },
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const baseState: RoomState = {
+      seq: 1,
+      source,
+      playing: false,
+      anchorPositionSec: 10,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(baseState);
+    await ctrl.joinPlayback();
+    await ctrl.applyRoomState({ ...baseState, seq: 2, playing: true, anchorServerMs: now });
+    await flushMicrotasks();
+
+    // Pass initial 1.5s grace window cleanly.
+    for (let i = 0; i < 2; i += 1) {
+      now += 1_000;
+      adapter.advance(1_000);
+      ctrl.checkDriftNow();
+    }
+    adapter.seekCalls.length = 0;
+
+    // Inject 0.50s stall: must NOT seek at +1s, +2s, +3s; seeks only once sustained > 3s (+4s).
+    adapter.time -= 0.5;
+    now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow(); // exceededSince = now
+    expect(adapter.seekCalls).toHaveLength(0);
+    now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow(); // sustained 1s
+    expect(adapter.seekCalls).toHaveLength(0);
+    now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow(); // sustained 2s
+    expect(adapter.seekCalls).toHaveLength(0);
+    now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow(); // sustained 3s (not > 3s)
+    expect(adapter.seekCalls).toHaveLength(0);
+    now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow(); // sustained 4s (> 3s) -> seek!
+    expect(adapter.seekCalls).toHaveLength(1);
+    const firstSeekAt = adapter.seekCalls[0]?.atMs ?? 0;
+
+    // Wait 4s and inject another 0.50s stall; at +8s since first seek (sustained 4s > 3s) must stay blocked by 10s cooldown.
+    for (let i = 0; i < 3; i += 1) {
+      now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow();
+    }
+    adapter.time -= 0.5;
+    for (let i = 0; i < 6; i += 1) {
+      now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow();
+    }
+    // At +9s since first seek: still blocked!
+    expect(now - firstSeekAt).toBe(9_000);
+    expect(adapter.seekCalls).toHaveLength(1);
+
+    // At +10s since first seek: cooldown expires -> seek executes!
+    now += 1_000; adapter.advance(1_000); ctrl.checkDriftNow();
+    expect(now - firstSeekAt).toBe(10_000);
+    expect(adapter.seekCalls).toHaveLength(2);
+    expect(adapter.setRateCalls).toHaveLength(0);
+    expect(Math.abs((lastTelemetry?.driftSec as number) ?? 99)).toBeLessThan(0.55);
+
+    ctrl.destroy();
+  });
+
+  it('records small unmeasured lag (0.10s <= 0.25s) without triggering a one-shot corrective seek', async () => {
+    let now = 40_000;
+    const adapter = new DelayedFakeAdapter(() => now, [0.1]);
+    let lastTelemetry: Record<string, unknown> | null = null;
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+        onTelemetry: (t) => {
+          lastTelemetry = t as unknown as Record<string, unknown>;
+        },
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const baseState: RoomState = {
+      seq: 1,
+      source,
+      playing: false,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(baseState);
+    await ctrl.joinPlayback();
+    adapter.seekCalls.length = 0;
+
+    await ctrl.applyRoomState({ ...baseState, seq: 2, playing: true, anchorServerMs: now });
+    await flushMicrotasks();
+
+    for (let elapsed = 0; elapsed < 1_500; elapsed += 500) {
+      now += 500;
+      adapter.advance(500);
+      ctrl.checkDriftNow();
+    }
+
+    expect(adapter.seekCalls).toHaveLength(0);
+    expect(adapter.setRateCalls).toHaveLength(0);
+    expect(lastTelemetry?.leadMeasured).toBe(true);
+    expect((lastTelemetry?.leadSec as number) ?? 0).toBeCloseTo(0.1, 2);
+
+    ctrl.destroy();
+  });
+});
+

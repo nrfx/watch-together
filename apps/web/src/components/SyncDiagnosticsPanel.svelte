@@ -298,6 +298,14 @@
       <div class="text-[11px] text-muted">driftSec (цель − факт)</div>
       <div class="mt-0.5 font-medium">{formatNum(sample?.driftSec, 3)} с</div>
     </div>
+    <div class="rounded-xl border border-border bg-bg px-2.5 py-2" data-testid="diag-lead-tile">
+      <div class="text-[11px] text-muted">lead (медиана)</div>
+      <div class="mt-0.5 font-medium text-accent">
+        {sample?.leadSec !== null && sample?.leadSec !== undefined
+          ? `${formatNum(sample.leadSec, 3)} с (${sample.leadSamplesCount})`
+          : 'не измерен'}
+      </div>
+    </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
       <div class="text-[11px] text-muted">requestedRate</div>
       <div class="mt-0.5 font-medium">{formatNum(sample?.requestedRate, 3)}x</div>

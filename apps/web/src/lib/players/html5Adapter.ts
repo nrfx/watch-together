@@ -268,6 +268,14 @@ export class Html5PlayerAdapter implements PlayerAdapter {
     }
   }
 
+  getPlaybackState(): { paused: boolean; readyState: number; playbackRate: number } {
+    return {
+      paused: this.#video.paused,
+      readyState: this.#video.readyState,
+      playbackRate: this.#video.playbackRate,
+    };
+  }
+
   destroy(): void {
     this.#destroyed = true;
     this.#loadToken += 1;

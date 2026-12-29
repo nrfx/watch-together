@@ -49,6 +49,8 @@ export type DiagnosticSnapshot = {
   targetSec: number | null;
   actualSec: number | null;
   driftSec: number | null;
+  leadSec: number | null;
+  leadSamplesCount: number;
   requestedRate: number;
   videoPlaybackRate: number | null;
   videoDefaultPlaybackRate: number | null;
@@ -200,6 +202,8 @@ export class SyncDiagnostics {
   #destroyed = false;
 
   #requestedRate = 1;
+  #leadSec: number | null = null;
+  #leadSamplesCount = 0;
   #currentRttMs: number | null = null;
   #currentRttPerfMs: number | null = null;
   #buffering = false;
@@ -370,6 +374,8 @@ export class SyncDiagnostics {
       targetSec,
       actualSec,
       driftSec,
+      leadSec: this.#leadSec,
+      leadSamplesCount: this.#leadSamplesCount,
       requestedRate: round4(this.#requestedRate),
       videoPlaybackRate:
         video && Number.isFinite(video.playbackRate)
@@ -642,6 +648,11 @@ export class SyncDiagnostics {
       };
     }
 
+    if (inner.getPlaybackState) {
+      const innerGetPlaybackState = inner.getPlaybackState.bind(inner);
+      wrapped.getPlaybackState = () => innerGetPlaybackState();
+    }
+
     return wrapped;
   }
 
@@ -878,6 +889,19 @@ export class SyncDiagnostics {
 
   recordTelemetry(telemetry: SyncTelemetry): void {
     this.#requestedRate = telemetry.appliedRate;
+    const nextLead = telemetry.leadMeasured ? round4(telemetry.leadSec) : null;
+    if (
+      nextLead !== this.#leadSec ||
+      telemetry.leadSamplesCount !== this.#leadSamplesCount
+    ) {
+      this.#leadSec = nextLead;
+      this.#leadSamplesCount = telemetry.leadSamplesCount;
+      this.recordEvent('sync:lead_updated', {
+        leadSec: nextLead,
+        leadMeasured: telemetry.leadMeasured,
+        leadSamplesCount: telemetry.leadSamplesCount,
+      });
+    }
   }
 
   recordAutoplayBlocked(blocked: boolean): void {

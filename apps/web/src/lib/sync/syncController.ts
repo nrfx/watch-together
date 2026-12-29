@@ -7,14 +7,22 @@ import {
 import type { PlayerAdapter, PlayerError } from '../players/types';
 import { BufferingMonitor } from './bufferingMonitor';
 import { ClockSync } from './clockSync';
-import { decideDriftCorrection } from './driftController';
+import {
+  DriftController,
+  INITIAL_CORRECTION_DRIFT_SEC,
+  LEAD_MEASURE_DELAY_MS,
+} from './driftController';
 import { EchoGuard } from './echoGuard';
+import { LeadEstimator, MAX_LEAD_SEC } from './leadEstimator';
 
 export type SyncTelemetry = {
   driftSec: number;
   offsetMs: number;
   minRttMs: number;
   appliedRate: number;
+  leadSec: number;
+  leadMeasured: boolean;
+  leadSamplesCount: number;
 };
 
 export type SyncControllerCallbacks = {
@@ -31,6 +39,13 @@ export type SyncControllerOptions = {
   nowFn?: () => number;
   bufferingThresholdMs?: number;
   driftIntervalMs?: number;
+};
+
+type PendingLeadCheck = {
+  dueAtMs: number;
+  appliedLeadSec: number;
+  allowOneShotCorrection: boolean;
+  gen: number;
 };
 
 function sameSource(a: VideoSource | null, b: VideoSource | null): boolean {
@@ -51,18 +66,22 @@ export class SyncController {
   readonly #callbacks: SyncControllerCallbacks;
   readonly #echoGuard: EchoGuard;
   readonly #bufferingMonitor: BufferingMonitor;
+  readonly #driftController: DriftController;
+  readonly #leadEstimator: LeadEstimator;
   readonly #nowFn: () => number;
   readonly #driftIntervalMs: number;
 
   readonly #unsubscribers: Array<() => void> = [];
   #driftTimer: ReturnType<typeof setInterval> | null = null;
+  #leadCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  #pendingLeadCheck: PendingLeadCheck | null = null;
 
   #state: RoomState | null = null;
   #joinedPlayback = false;
   #inAd = false;
   #autoplayBlocked = false;
-  #lastForcedSeekMs = 0;
   #appliedRate = 1;
+  #wasShouldPlay = false;
   #loadedSource: VideoSource | null = null;
   #loadingSource: VideoSource | null = null;
   #loadPromise: Promise<void> | null = null;
@@ -93,6 +112,8 @@ export class SyncController {
       (buffering) => this.#callbacks.sendBuffering(buffering),
       options.bufferingThresholdMs ?? 1_500,
     );
+    this.#driftController = new DriftController();
+    this.#leadEstimator = new LeadEstimator();
 
     this.#bindAdapter();
     this.#startDriftLoop();
@@ -181,48 +202,116 @@ export class SyncController {
     }, this.#driftIntervalMs);
   }
 
+  #cancelPendingLeadCheck(): void {
+    this.#pendingLeadCheck = null;
+    if (this.#leadCheckTimer !== null) {
+      clearTimeout(this.#leadCheckTimer);
+      this.#leadCheckTimer = null;
+    }
+  }
+
+  #scheduleLeadCheck(
+    appliedLeadSec: number,
+    allowOneShotCorrection: boolean,
+    gen: number,
+  ): void {
+    this.#cancelPendingLeadCheck();
+    const dueAtMs = this.#nowFn() + LEAD_MEASURE_DELAY_MS;
+    this.#pendingLeadCheck = {
+      dueAtMs,
+      appliedLeadSec,
+      allowOneShotCorrection,
+      gen,
+    };
+    this.#leadCheckTimer = setTimeout(() => {
+      this.#leadCheckTimer = null;
+      if (!this.#destroyed) {
+        this.checkDriftNow();
+      }
+    }, LEAD_MEASURE_DELAY_MS);
+  }
+
+  #clampSeekTarget(sec: number): number {
+    const safe = Math.max(0, sec);
+    const duration = this.#adapter.getDuration();
+    if (Number.isFinite(duration) && duration > 0.2) {
+      return Math.min(safe, Math.max(0, duration - 0.1));
+    }
+    return safe;
+  }
+
+  #emitTelemetry(driftSec: number): void {
+    this.#callbacks.onTelemetry?.({
+      driftSec,
+      offsetMs: this.#clockSync.getOffsetMs(),
+      minRttMs: this.#clockSync.getMinRttMs(),
+      appliedRate: this.#appliedRate,
+      leadSec: this.#leadEstimator.getLeadSec(),
+      leadMeasured: this.#leadEstimator.hasSamples(),
+      leadSamplesCount: this.#leadEstimator.getSampleCount(),
+    });
+  }
+
   checkDriftNow(): void {
     if (!this.#state || !this.#state.source || !this.#joinedPlayback) return;
     if (this.#state.source.kind === 'external') return;
 
+    const nowMs = this.#nowFn();
     const serverNow = this.#clockSync.serverNowMs();
     const targetSec = computeTargetPosition(this.#state, serverNow);
     const actualSec = this.#adapter.getTime();
+    const driftSec = targetSec - actualSec;
     const isPlaying = this.#state.playing && this.#state.waitingFor.length === 0;
     const isBlocked = this.#inAd || this.#autoplayBlocked;
 
-    this.#callbacks.onTelemetry?.({
-      driftSec: targetSec - actualSec,
-      offsetMs: this.#clockSync.getOffsetMs(),
-      minRttMs: this.#clockSync.getMinRttMs(),
-      appliedRate: this.#appliedRate,
-    });
+    const pending = this.#pendingLeadCheck;
+    if (pending && nowMs >= pending.dueAtMs) {
+      this.#cancelPendingLeadCheck();
+      if (isPlaying && !isBlocked && pending.gen === this.#applyGen) {
+        const pb = this.#adapter.getPlaybackState?.();
+        const duration = this.#adapter.getDuration();
+        const nearEnd = duration > 0 && targetSec >= duration - 0.5;
+        const validState = (!pb || (!pb.paused && pb.readyState >= 2)) && !nearEnd;
 
-    const decision = decideDriftCorrection({
+        if (validState && Math.abs(driftSec) <= 2.5) {
+          this.#leadEstimator.record(pending.appliedLeadSec + driftSec);
+        }
+
+        if (
+          validState &&
+          pending.allowOneShotCorrection &&
+          Math.abs(driftSec) > INITIAL_CORRECTION_DRIFT_SEC
+        ) {
+          const correctionOffset =
+            driftSec > 0 ? Math.min(driftSec, MAX_LEAD_SEC) : 0;
+          const seekTarget = this.#clampSeekTarget(targetSec + correctionOffset);
+          this.#driftController.markAction(nowMs, { countAsSeek: true });
+          this.#echoGuard.markProgrammatic('seek', { targetSec: seekTarget });
+          this.#echoGuard.runRemote(() => this.#adapter.seek(seekTarget));
+          this.#scheduleLeadCheck(seekTarget - targetSec, false, this.#applyGen);
+          this.#emitTelemetry(driftSec);
+          return;
+        }
+      }
+    }
+
+    this.#emitTelemetry(driftSec);
+
+    const decision = this.#driftController.evaluate({
       sourceKind: this.#state.source.kind,
       targetSec,
       actualSec,
-      nominalRate: this.#state.rate,
-      lastForcedSeekMs: this.#lastForcedSeekMs,
-      nowMs: this.#nowFn(),
+      leadSec: this.#leadEstimator.getLeadSec(),
+      nowMs,
       isPlaying,
       isBlocked,
     });
 
     if (decision.action === 'seek') {
-      this.#lastForcedSeekMs = this.#nowFn();
-      this.#echoGuard.markProgrammatic('seek', { targetSec: decision.targetSec });
-      this.#echoGuard.runRemote(() => this.#adapter.seek(decision.targetSec));
-    } else if (decision.action === 'rate') {
-      if (this.#adapter.setRate && Math.abs(this.#appliedRate - decision.rate) > 0.005) {
-        this.#appliedRate = decision.rate;
-        this.#adapter.setRate(decision.rate);
-      }
-    } else if (decision.action === 'reset_rate') {
-      if (this.#adapter.setRate && Math.abs(this.#appliedRate - decision.rate) > 0.005) {
-        this.#appliedRate = decision.rate;
-        this.#adapter.setRate(decision.rate);
-      }
+      const seekTarget = this.#clampSeekTarget(decision.targetSec);
+      this.#echoGuard.markProgrammatic('seek', { targetSec: seekTarget });
+      this.#echoGuard.runRemote(() => this.#adapter.seek(seekTarget));
+      this.#scheduleLeadCheck(seekTarget - targetSec, false, this.#applyGen);
     }
   }
 
@@ -269,6 +358,10 @@ export class SyncController {
       this.#loadedSource = null;
       this.#loadingSource = null;
       this.#loadPromise = null;
+      this.#wasShouldPlay = false;
+      this.#appliedRate = 1;
+      this.#cancelPendingLeadCheck();
+      this.#driftController.reset();
       this.#bufferingMonitor.reset();
       return;
     }
@@ -278,6 +371,9 @@ export class SyncController {
       if (!sameSource(this.#loadingSource, state.source)) {
         const sourceToLoad = state.source;
         this.#loadingSource = sourceToLoad;
+        this.#wasShouldPlay = false;
+        this.#cancelPendingLeadCheck();
+        this.#driftController.reset();
         this.#bufferingMonitor.reset();
         this.#callbacks.onError(null);
         this.#echoGuard.markProgrammatic('load');
@@ -306,6 +402,7 @@ export class SyncController {
           this.#loadedSource = sourceToLoad;
           this.#loadingSource = null;
           this.#loadPromise = null;
+          this.#appliedRate = 1;
           sourceJustLoaded = true;
         }
       } else if (this.#loadPromise) {
@@ -332,27 +429,54 @@ export class SyncController {
       return;
     }
 
+    const nowMs = this.#nowFn();
     const targetSec = computeTargetPosition(latest, this.#clockSync.serverNowMs());
     const currentSec = this.#adapter.getTime();
-
-    if (sourceJustLoaded || Math.abs(targetSec - currentSec) > 0.35) {
-      this.#lastForcedSeekMs = this.#nowFn();
-      this.#echoGuard.markProgrammatic('seek', { targetSec });
-      this.#echoGuard.runRemote(() => this.#adapter.seek(targetSec));
-    }
 
     if (this.#adapter.setRate && Math.abs(this.#appliedRate - latest.rate) > 0.005) {
       this.#appliedRate = latest.rate;
       this.#adapter.setRate(latest.rate);
     }
 
-    if (this.#shouldPlayState(latest)) {
+    const shouldPlay = this.#shouldPlayState(latest);
+    if (shouldPlay) {
+      const leadSec = this.#leadEstimator.getLeadSec();
+      const desiredSec = this.#clampSeekTarget(targetSec + leadSec);
+      const isPlayStart = !this.#wasShouldPlay;
+      const isBigJump = Math.abs(targetSec - currentSec) > 0.35;
+      const shouldSeek =
+        sourceJustLoaded ||
+        isBigJump ||
+        (isPlayStart &&
+          this.#leadEstimator.hasSamples() &&
+          Math.abs(desiredSec - currentSec) > 0.05);
+
+      if (shouldSeek) {
+        this.#echoGuard.markProgrammatic('seek', { targetSec: desiredSec });
+        this.#echoGuard.runRemote(() => this.#adapter.seek(desiredSec));
+      }
+
+      if (shouldSeek || isPlayStart) {
+        const appliedLeadSec = shouldSeek
+          ? desiredSec - targetSec
+          : currentSec - targetSec;
+        this.#driftController.markAction(nowMs);
+        this.#scheduleLeadCheck(
+          appliedLeadSec,
+          !this.#leadEstimator.hasSamples(),
+          gen,
+        );
+      }
+
+      this.#wasShouldPlay = true;
       this.#echoGuard.markProgrammatic('play');
       const playPromise = this.#echoGuard.runRemote(() => this.#adapter.play());
       void playPromise.then(
         () => {
           if (this.#destroyed) return;
           if (!this.#shouldPlayState(this.#state)) {
+            this.#wasShouldPlay = false;
+            this.#cancelPendingLeadCheck();
             this.#echoGuard.markProgrammatic('pause');
             this.#echoGuard.runRemote(() => this.#adapter.pause());
             return;
@@ -370,11 +494,21 @@ export class SyncController {
           if (err instanceof Error && err.name === 'AbortError') {
             return;
           }
+          this.#wasShouldPlay = false;
+          this.#cancelPendingLeadCheck();
           this.#autoplayBlocked = true;
           this.#callbacks.onAutoplayBlocked(true);
         },
       );
     } else {
+      this.#wasShouldPlay = false;
+      this.#cancelPendingLeadCheck();
+      this.#driftController.clearSustained();
+      if (sourceJustLoaded || Math.abs(targetSec - currentSec) > 0.35) {
+        const pausedTarget = this.#clampSeekTarget(targetSec);
+        this.#echoGuard.markProgrammatic('seek', { targetSec: pausedTarget });
+        this.#echoGuard.runRemote(() => this.#adapter.seek(pausedTarget));
+      }
       this.#echoGuard.markProgrammatic('pause');
       this.#echoGuard.runRemote(() => this.#adapter.pause());
     }
@@ -425,6 +559,10 @@ export class SyncController {
     return this.#state;
   }
 
+  getLeadSec(): number {
+    return this.#leadEstimator.getLeadSec();
+  }
+
   isJoinedPlayback(): boolean {
     return this.#joinedPlayback;
   }
@@ -436,6 +574,8 @@ export class SyncController {
       clearInterval(this.#driftTimer);
       this.#driftTimer = null;
     }
+    this.#cancelPendingLeadCheck();
+    this.#driftController.reset();
     this.#bufferingMonitor.reset();
     this.#echoGuard.reset();
     if (typeof document !== 'undefined') {

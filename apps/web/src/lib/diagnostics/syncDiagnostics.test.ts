@@ -193,6 +193,29 @@ describe('SyncDiagnostics', () => {
     expect(sample.buffering).toBe(false);
     expect(sample.reportedBuffering).toBe(false);
     expect(sample.visibilityState).toBe('visible');
+    expect(sample.leadSec).toBeNull();
+    expect(sample.leadSamplesCount).toBe(0);
+
+    diag.recordTelemetry({
+      driftSec: 0.42,
+      offsetMs: 150,
+      minRttMs: 7,
+      appliedRate: 1,
+      leadSec: 0.42,
+      leadMeasured: true,
+      leadSamplesCount: 1,
+    });
+    const sampleWithLead = diag.sampleNow();
+    expect(sampleWithLead.leadSec).toBe(0.42);
+    expect(sampleWithLead.leadSamplesCount).toBe(1);
+    const leadEvt = diag
+      .exportReport()
+      .events.find((e) => e.type === 'sync:lead_updated');
+    expect(leadEvt?.data).toEqual({
+      leadSec: 0.42,
+      leadMeasured: true,
+      leadSamplesCount: 1,
+    });
 
     visibility = 'hidden';
     diag.recordEvent('doc:visibilitychange', { visibilityState: visibility });

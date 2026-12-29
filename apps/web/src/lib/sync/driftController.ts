@@ -1,11 +1,16 @@
 import type { VideoSourceKind } from '@watch-together/shared';
 
+export const LEAD_MEASURE_DELAY_MS = 1_500;
+export const INITIAL_CORRECTION_DRIFT_SEC = 0.25;
+export const STEADY_DRIFT_THRESHOLD_SEC = 0.35;
+export const STEADY_DRIFT_SUSTAIN_MS = 3_000;
+export const STEADY_SEEK_COOLDOWN_MS = 10_000;
+
 export type DriftInput = {
   sourceKind: VideoSourceKind;
   targetSec: number;
   actualSec: number;
-  nominalRate: number;
-  lastForcedSeekMs: number;
+  leadSec: number;
   nowMs: number;
   isPlaying: boolean;
   isBlocked: boolean;
@@ -13,57 +18,71 @@ export type DriftInput = {
 
 export type DriftDecision =
   | { action: 'none' }
-  | { action: 'rate'; rate: number }
-  | { action: 'reset_rate'; rate: number }
   | { action: 'seek'; targetSec: number };
 
-export const SEEK_COOLDOWN_MS = 3_000;
+export class DriftController {
+  #exceededSinceMs: number | null = null;
+  #exceededSign: -1 | 0 | 1 = 0;
+  #lastSeekMs = Number.NEGATIVE_INFINITY;
+  #graceUntilMs = Number.NEGATIVE_INFINITY;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-export function decideDriftCorrection(input: DriftInput): DriftDecision {
-  const {
-    sourceKind,
-    targetSec,
-    actualSec,
-    nominalRate,
-    lastForcedSeekMs,
-    nowMs,
-    isPlaying,
-    isBlocked,
-  } = input;
-
-  if (!isPlaying || isBlocked || sourceKind === 'external') {
-    return { action: 'reset_rate', rate: nominalRate };
+  markAction(nowMs: number, options: { countAsSeek?: boolean } = {}): void {
+    this.clearSustained();
+    this.#graceUntilMs = Math.max(this.#graceUntilMs, nowMs + LEAD_MEASURE_DELAY_MS);
+    if (options.countAsSeek) {
+      this.#lastSeekMs = nowMs;
+    }
   }
 
-  const drift = targetSec - actualSec;
-  const absDrift = Math.abs(drift);
-  const canSeek = nowMs - lastForcedSeekMs >= SEEK_COOLDOWN_MS;
+  clearSustained(): void {
+    this.#exceededSinceMs = null;
+    this.#exceededSign = 0;
+  }
 
-  if (sourceKind === 'html5' || sourceKind === 'hls') {
-    if (absDrift > 2.0) {
-      if (canSeek) {
-        return { action: 'seek', targetSec: Math.max(0, targetSec) };
-      }
+  reset(): void {
+    this.clearSustained();
+    this.#lastSeekMs = Number.NEGATIVE_INFINITY;
+    this.#graceUntilMs = Number.NEGATIVE_INFINITY;
+  }
+
+  evaluate(input: DriftInput): DriftDecision {
+    const {
+      sourceKind,
+      targetSec,
+      actualSec,
+      leadSec,
+      nowMs,
+      isPlaying,
+      isBlocked,
+    } = input;
+
+    if (!isPlaying || isBlocked || sourceKind === 'external' || nowMs < this.#graceUntilMs) {
+      this.clearSustained();
       return { action: 'none' };
     }
-    if (absDrift >= 0.3) {
-      const nudge = clamp(drift * 0.1, -0.05, 0.05);
-      const minRate = nominalRate * 0.95;
-      const maxRate = nominalRate * 1.05;
-      const rate = Number(clamp(nominalRate + nudge, minRate, maxRate).toFixed(3));
-      return { action: 'rate', rate };
+
+    const drift = targetSec - actualSec;
+    if (Math.abs(drift) <= STEADY_DRIFT_THRESHOLD_SEC) {
+      this.clearSustained();
+      return { action: 'none' };
     }
-    return { action: 'reset_rate', rate: nominalRate };
-  }
 
-  const seekThreshold = sourceKind === 'vk' ? 2.0 : 1.5;
-  if (absDrift > seekThreshold && canSeek) {
-    return { action: 'seek', targetSec: Math.max(0, targetSec) };
-  }
+    const sign: -1 | 1 = drift > 0 ? 1 : -1;
+    if (this.#exceededSinceMs === null || this.#exceededSign !== sign) {
+      this.#exceededSinceMs = nowMs;
+      this.#exceededSign = sign;
+      return { action: 'none' };
+    }
 
-  return { action: 'none' };
+    const sustainedLongEnough = nowMs - this.#exceededSinceMs > STEADY_DRIFT_SUSTAIN_MS;
+    const cooldownElapsed = nowMs - this.#lastSeekMs >= STEADY_SEEK_COOLDOWN_MS;
+    if (sustainedLongEnough && cooldownElapsed) {
+      this.#lastSeekMs = nowMs;
+      this.clearSustained();
+      this.#graceUntilMs = nowMs + LEAD_MEASURE_DELAY_MS;
+      return { action: 'seek', targetSec: Math.max(0, targetSec + leadSec) };
+    }
+
+    return { action: 'none' };
+  }
 }

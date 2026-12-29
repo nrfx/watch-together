@@ -224,6 +224,8 @@ test('keeps diagnostics off by default and collects full JSON report when ?debug
   await expect
     .poll(async () => (await getVideoState(pageDebug))?.readyState ?? 0)
     .toBeGreaterThanOrEqual(1);
+  const loadedDuration = (await getVideoState(pageDebug))?.duration ?? 0;
+  expect(loadedDuration).toBeGreaterThanOrEqual(180);
 
   await pageDebug.getByTestId('join-playback-btn').click();
   await pageDebug.getByTestId('toggle-play-btn').click();
@@ -232,8 +234,10 @@ test('keeps diagnostics off by default and collects full JSON report when ?debug
     return Boolean(v && !v.paused);
   });
 
-  // Play long enough for the 3-5s sliding-window effectiveRateEstimate to populate.
+  // Play long enough for the 1.5s lead measurement and 3-5s sliding-window effectiveRateEstimate to populate.
   await pageDebug.waitForTimeout(4_300);
+
+  await expect(pageDebug.getByTestId('diag-lead-tile')).toBeVisible();
 
   const report = await pageDebug.evaluate(() => {
     const diag = (
@@ -247,7 +251,7 @@ test('keeps diagnostics off by default and collects full JSON report when ?debug
   expect(report).not.toBeNull();
   const typedReport = report as {
     schemaVersion: number;
-    milestones: Record<string, unknown>;
+    milestones: Record<string, { details?: Record<string, unknown> } | null>;
     samples: Array<Record<string, unknown>>;
     events: Array<{ type: string }>;
   };
@@ -269,6 +273,8 @@ test('keeps diagnostics off by default and collects full JSON report when ?debug
     expect(typedReport.milestones[milestone], `milestone ${milestone}`).not.toBeNull();
   }
 
+  expect(typedReport.milestones.controllerCreated?.details?.clockSyncCompletedYet).toBe(true);
+
   const samplesWithEffectiveRate = typedReport.samples.filter(
     (s) => typeof s.effectiveRateEstimate === 'number',
   );
@@ -277,10 +283,17 @@ test('keeps diagnostics off by default and collects full JSON report when ?debug
   expect(lastEffective?.effectiveRateEstimate as number).toBeGreaterThan(0.85);
   expect(lastEffective?.effectiveRateEstimate as number).toBeLessThan(1.15);
 
+  const samplesWithLead = typedReport.samples.filter(
+    (s) => typeof s.leadSec === 'number' && Number(s.leadSamplesCount) >= 1,
+  );
+  expect(samplesWithLead.length).toBeGreaterThan(0);
+
   for (const field of [
     'targetSec',
     'actualSec',
     'driftSec',
+    'leadSec',
+    'leadSamplesCount',
     'dateNowMs',
     'perfNowMs',
     'serverNowMs',
@@ -309,9 +322,13 @@ test('keeps diagnostics off by default and collects full JSON report when ?debug
     'room:state_received',
     'adapter:command',
     'video:actual_start',
+    'sync:lead_updated',
   ]) {
     expect(eventTypes.has(expectedEvent), `event ${expectedEvent}`).toBe(true);
   }
+
+  const rateChanges = typedReport.events.filter((e) => e.type === 'media:ratechange');
+  expect(rateChanges).toHaveLength(0);
 
   // Verify collapsible details, raw JSON toggle, and copy button produce valid JSON.
   await pageDebug.getByTestId('diag-toggle-details-btn').click();
