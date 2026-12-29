@@ -808,5 +808,69 @@ describe('SyncController lead-compensated seek sync (0.3-0.5s play/seek delay mo
 
     ctrl.destroy();
   });
+
+  it('resets stale autoplayBlocked and inAd flags when switching to a new source', async () => {
+    const now = 60_000;
+    const adapter = new DeferredFakeAdapter();
+    const autoplayEvents: boolean[] = [];
+    const adEvents: boolean[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: () => {},
+        sendBuffering: () => {},
+        sendAd: (inAd) => adEvents.push(inAd),
+        requestState: () => {},
+        onAutoplayBlocked: (blocked) => autoplayEvents.push(blocked),
+        onError: () => {},
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const firstSourceState: RoomState = {
+      seq: 1,
+      source,
+      playing: true,
+      anchorPositionSec: 0,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.joinPlayback();
+    void ctrl.applyRoomState(firstSourceState);
+    await flushMicrotasks();
+
+    // Trigger autoplayBlocked and inAd on the first source.
+    adapter.rejectPendingPlay(
+      Object.assign(new Error('not allowed'), { name: 'NotAllowedError' }),
+    );
+    await flushMicrotasks();
+    adapter.emit('ad', true);
+
+    expect(autoplayEvents).toEqual([false, true]);
+    expect(adEvents).toEqual([true]);
+
+    // Switching to a second source must clear both stale flags immediately.
+    const secondSource = {
+      kind: 'html5' as const,
+      url: '/other-video.mp4',
+      originalInput: '/other-video.mp4',
+    };
+    void ctrl.applyRoomState({
+      ...firstSourceState,
+      seq: 2,
+      source: secondSource,
+      playing: false,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+
+    expect(autoplayEvents).toEqual([false, true, false]);
+    expect(adEvents).toEqual([true, false]);
+
+    ctrl.destroy();
+  });
 });
 

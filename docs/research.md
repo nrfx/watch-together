@@ -325,8 +325,26 @@ https://vkvideo.ru/video_ext.php?oid={owner_id}&id={video_id}&js_api=1[&hash={em
 
 ## 9. Пробелы и пункты для эмпирической проверки на этапах 1–2
 
-1. **Коды `VK errorCode` и матрица `hash` / `clip`:** Текст `dev.vk.ru/ru/widgets/video` закрыт токенизированным API (`error_code: 15`), поэтому точная таблица кодов `errorCode`, необходимость `hash` для разных типов роликов и поведение `clip` через `video_ext.php` будут проверены на живых ссылках VK на этапе 2. Также проверить масштаб `volume` (`0..1`), формат `videoId` и частоту `timeupdate`.
-2. **Rutube `player:setCurrentTime` и `player:error`:** Документация не уточняет, сохраняется ли пауза после `player:setCurrentTime`, и не публикует полный список кодов `player:error`. Также проверить на живой ссылке, какие именно строки приходят в `player:volumeChange` и `player:playOption(s)Loaded`.
-3. **Эвристика рекламы YouTube:** Официального API для рекламы нет — проверить поведение `getDuration()`/`getCurrentTime()` на реальном видео с рекламой на этапе 2, оставить кнопку «Подожди меня».
+1. **VK Видео (проверено на этапе 2, 2026-12-29):**
+   - `https://vkvideo.ru/js/api/videoplayer.js` отдаёт `302` → `https://vkvideo.ru/dist/public/api/videoplayer.a5e5c23933f9efef441d8151dee15492.js` (`window.VK.VideoPlayer === 'function'`, размер ~4 КБ; `curl -I` возвращает `418`, Chromium GET возвращает `200`). При вызове `VK.VideoPlayer(iframe)` скрипт однократно шлёт `postMessage({ method: 'init' }, '*')`.
+   - YouTube-ре-эмбеды внутри `video_ext.php` (например, `video-31358223_171874712`, внутри него вложен `youtube.com/embed/...`) не шлют `inited`.
+   - Три нативных ролика с главной `vkvideo.ru` (`-210979066_456245106`, `-110135406_456244471`, `-50883936_456247331`) при прямом открытии `video_ext.php` загружают `<vk-video-player>` в Shadow DOM (включая сегмент 240p), однако при cross-origin встраивании на `http://127.0.0.1` **без `hash`** (и на `vkvideo.ru`, и на `vk.com`) внутри iframe отображается экран `Код ошибки: video.getEmbed: api_error 15 Access denied` без `postMessage`-событий.
+   - Две публичные ссылки `vk.com/video_ext.php` с устаревшими `hash` (`-31038184_456242753`, `-62681029_456239102`) вернули «Видео недоступно» и `video.getEmbed: api_error 15 Access denied` без `inited`. Запросы к `stats.vk-portal.net` возвращали `403`.
+   - Адаптер корректно завершает ожидание через `VK_INIT_TIMEOUT` (12 с) с подсказкой вставить код `<iframe>` из «Поделиться → Экспортировать». Проверка живого `inited`/`timeupdate`/`volume`/`clip` остаётся для реальной пользовательской ссылки с действующим `hash` и разрешённым встраиванием.
+
+2. **Rutube (проверено на этапе 2, 2026-12-29):**
+   - Живой ролик `9689fadbded19162858c13628cf220b8` загрузил `player:ready` (~1.3–1.5 с), корректно отработал `play`, `pause` и `seek` (+10 с) **в состоянии паузы**: плеер остался на паузе (`postSeekStates: ["seeking", "seeked"]`, без ложного перехода в `playing`).
+   - Фактические расхождения с документацией, учтённые в `rutubeAdapter.ts`:
+     - `player:playOptionsLoaded` приходит во множественном числе.
+     - `player:currentTime` содержит `{ videoId, time, currentTime, duration, playerId }`.
+     - `player:changeState` присылает **`"pause"`** (без `d` на конце), а также недокументированные состояния **`"seeking"`**, **`"seeked"`** и **`"buffering"`**.
+     - `player:error` для заблокированного видео `7716bd3e665725c3c008ae7ab4ff02e2` пришёл в формате `{ fatal: true, type: "blocked_by_copyright", message: "This video was hidden because of copyright reasons (please check your VPN connection).", playerId: "video_frame" }` (а не `{ code, text }`), вместе с `player:playOptionsLoaded` (`detail.type: "blocking_rule"`). Адаптер переводит `blocked_by_copyright` в понятное русское сообщение и не показывает ложный оверлей автозапуска.
+   - Также замечены посторонние сообщения Яндекс.Метрики (`__yminfo`) с origin `rutube.ru` — они безопасно игнорируются.
+
+3. **YouTube и `Referrer-Policy` (проверено на этапе 2, 2026-12-29):**
+   - Без HTTP-origin / Referer воспроизводится ошибка `153`. С заголовком `Referrer-Policy: strict-origin-when-cross-origin` и атрибутом `referrerpolicy` на `<iframe>` ошибка `153` исчезает: `fhG5ToCpNh4`, `YE7VzlLtp-4`, `aqz-KE-bpKQ` на `http://127.0.0.1` проходят `onReady` (~1.1 с).
+   - На этой VM (Германия, датацентровый IP, `127.0.0.1`) все три ролика возвращают `onError: 150` (`fhG5ToCpNh4` сразу после `onReady`, `YE7VzlLtp-4` и `aqz-KE-bpKQ` при попытке старта `play()` после `onStateChange: -1 -> 3`). Адаптер показывает `Автор запретил встраивание этого видео YouTube.` и не перекрывает ошибку оверлеем `autoplayBlocked`.
+   - Эвристику рекламы YouTube и реальное воспроизведение встраиваемых роликов нужно дополнительно проверить в обычном браузере пользователя (вне датацентрового IP).
+
 4. **Клавиатура iOS Safari (`--vvh`) и анимированный WebP:** Проверить фактическое поведение `--vvh` и отсутствие сдвига плеера на этапе 4 (при наличии реального устройства или симулятора; в Playwright эмулировать мобильные вьюпорты портрет и ландшафт).
 5. **Выбор `ru/cldr/data.json` vs `ru/emojibase/data.json`:** Оба файла присутствуют в `emoji-picker-element-data@1.9.0`; на этапе 3 проверить качество поиска по русским ключевым словам.

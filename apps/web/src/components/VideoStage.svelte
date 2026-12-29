@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { Play, Clock, AlertTriangle } from '@lucide/svelte';
-  import type { Participant } from '@watch-together/shared';
+  import { Play, Clock, AlertTriangle, ExternalLink } from '@lucide/svelte';
+  import type { Participant, VideoSourceKind } from '@watch-together/shared';
   import type { PlayerError } from '../lib/players/types';
 
   type Props = {
     videoEl: HTMLVideoElement | null;
+    embedEl: HTMLDivElement | null;
+    sourceKind: VideoSourceKind | null;
+    sourceUrl: string | null;
     hasSource: boolean;
     joinedPlayback: boolean;
     autoplayBlocked: boolean;
@@ -17,6 +20,9 @@
 
   let {
     videoEl = $bindable(),
+    embedEl = $bindable(),
+    sourceKind,
+    sourceUrl,
     hasSource,
     joinedPlayback,
     autoplayBlocked,
@@ -26,6 +32,16 @@
     onRetryPlay,
     onContinueWithoutWaiting,
   }: Props = $props();
+
+  let isEmbed = $derived(
+    sourceKind === 'youtube' || sourceKind === 'vk' || sourceKind === 'rutube',
+  );
+  let isExternal = $derived(sourceKind === 'external');
+  let safeExternalUrl = $derived(
+    sourceUrl && (sourceUrl.startsWith('https://') || sourceUrl.startsWith('http://'))
+      ? sourceUrl
+      : null,
+  );
 
   function formatWaitingReason(p: Participant): string {
     if (p.waitingReasons.ad) return 'реклама';
@@ -40,17 +56,44 @@
   <video
     bind:this={videoEl}
     playsinline
-    controls={joinedPlayback && hasSource}
+    controls={joinedPlayback && hasSource && !isEmbed && !isExternal}
     data-testid="video-element"
-    class="h-full w-full bg-black object-contain"
+    class="h-full w-full bg-black object-contain {isEmbed || isExternal ? 'hidden' : ''}"
   ></video>
+
+  <div
+    bind:this={embedEl}
+    data-testid="embed-container"
+    class="h-full w-full bg-black {isEmbed ? '' : 'hidden'}"
+  ></div>
 
   {#if !hasSource}
     <div class="absolute inset-0 flex flex-col items-center justify-center bg-surface/95 p-6 text-center">
       <p class="text-base font-medium text-ink">Видео ещё не выбрано</p>
       <p class="mt-1 text-sm text-muted">
-        Вставьте ссылку на .mp4, .webm или .m3u8 выше либо нажмите «Тестовое видео».
+        Вставьте ссылку на YouTube, VK Видео, Rutube, .mp4/.webm/.m3u8 или код &lt;iframe&gt; выше — либо нажмите «Тестовое видео».
       </p>
+    </div>
+  {:else if isExternal}
+    <div
+      data-testid="external-notice"
+      class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface/95 p-6 text-center"
+    >
+      <p class="text-base font-medium text-ink">Внешний сайт без автосинхронизации</p>
+      <p class="max-w-md text-sm text-muted">
+        Автоматическое управление этим плеером невозможно. Полноценный ручной режим (общий отсчёт 3-2-1, таймер и сигналы) появится на этапе 5.
+      </p>
+      {#if safeExternalUrl}
+        <a
+          href={safeExternalUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="flex min-h-11 items-center gap-2 rounded-xl bg-accent px-5 text-sm font-medium text-bg transition-colors hover:bg-accent-hover"
+        >
+          <ExternalLink size={16} />
+          Открыть в новой вкладке
+        </a>
+      {/if}
     </div>
   {:else if !joinedPlayback}
     <div class="absolute inset-0 flex flex-col items-center justify-center bg-black/75 p-6 text-center">
@@ -84,7 +127,7 @@
     </div>
   {/if}
 
-  {#if waitingParticipants.length > 0 && hasSource}
+  {#if waitingParticipants.length > 0 && hasSource && !isExternal}
     <div
       data-testid="waiting-banner"
       class="absolute inset-x-3 top-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/50 bg-bg/92 px-4 py-3 text-sm"

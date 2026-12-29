@@ -55,6 +55,7 @@ function sameSource(a: VideoSource | null, b: VideoSource | null): boolean {
     a.kind === b.kind &&
     a.url === b.url &&
     a.embedUrl === b.embedUrl &&
+    a.ownerId === b.ownerId &&
     a.videoId === b.videoId &&
     a.hash === b.hash
   );
@@ -380,6 +381,14 @@ export class SyncController {
         this.#cancelPendingLeadCheck();
         this.#driftController.reset();
         this.#bufferingMonitor.reset();
+        if (this.#autoplayBlocked) {
+          this.#autoplayBlocked = false;
+          this.#callbacks.onAutoplayBlocked(false);
+        }
+        if (this.#inAd) {
+          this.#inAd = false;
+          this.#callbacks.sendAd(false);
+        }
         this.#callbacks.onError(null);
         this.#echoGuard.markProgrammatic('load');
         const loadPromise = this.#adapter.load(sourceToLoad);
@@ -404,6 +413,10 @@ export class SyncController {
         }
         if (this.#destroyed) return;
         if (sameSource(this.#loadingSource, sourceToLoad)) {
+          const prevKind = this.#loadedSource?.kind;
+          if (prevKind && prevKind !== sourceToLoad.kind) {
+            this.#leadEstimator.reset();
+          }
           this.#loadedSource = sourceToLoad;
           this.#loadingSource = null;
           this.#loadPromise = null;

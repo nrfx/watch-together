@@ -85,7 +85,7 @@
     </div>
     <div>
       <h1 class="text-2xl font-semibold tracking-tight text-ink">Смотрим вместе</h1>
-      <p class="text-sm text-muted">Синхронный просмотр видео вдвоём (этап 1: HTML5 / HLS)</p>
+      <p class="text-sm text-muted">YouTube, VK Видео, Rutube и прямые ссылки</p>
     </div>
   </header>
 

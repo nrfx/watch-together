@@ -21,7 +21,7 @@
     type RoomState,
   } from '@watch-together/shared';
   import { fetchRoomMeta, verifyRoomPassword } from '../lib/api';
-  import { Html5PlayerAdapter } from '../lib/players/html5Adapter';
+  import { createLazyPlayerAdapter } from '../lib/players/createPlayerAdapter';
   import type { PlayerAdapter, PlayerError } from '../lib/players/types';
   import { loadProfile } from '../lib/profile';
   import {
@@ -43,6 +43,7 @@
 
   const profile = loadProfile();
   let videoEl = $state<HTMLVideoElement | null>(null);
+  let embedEl = $state<HTMLDivElement | null>(null);
 
   let loadingMeta = $state(true);
   let fatalError = $state('');
@@ -131,11 +132,15 @@
 
   function ensurePlayerController(): boolean {
     if (!videoEl || !socket || !clockSync || !clockSynced || controller) return false;
+    const rawAdapter = createLazyPlayerAdapter({
+      getVideoElement: () => videoEl,
+      getEmbedContainer: () => embedEl,
+    });
     if (diagnostics) {
       diagnostics.attachVideo(videoEl);
-      adapter = diagnostics.instrumentAdapter(new Html5PlayerAdapter(videoEl));
+      adapter = diagnostics.instrumentAdapter(rawAdapter);
     } else {
-      adapter = new Html5PlayerAdapter(videoEl);
+      adapter = rawAdapter;
     }
     controller = new SyncController(
       adapter,
@@ -623,7 +628,7 @@
       <input
         type="text"
         bind:value={sourceInput}
-        placeholder="Вставьте ссылку на .mp4, .webm или .m3u8"
+        placeholder="YouTube, VK Видео, Rutube, .mp4/.m3u8 или код <iframe>"
         data-testid="source-url-input"
         class="min-h-11 flex-1 rounded-xl border border-border bg-surface px-3 text-ink outline-none focus:border-accent"
       />
@@ -655,6 +660,9 @@
 
     <VideoStage
       bind:videoEl
+      bind:embedEl
+      sourceKind={roomState?.source?.kind ?? null}
+      sourceUrl={roomState?.source?.url ?? null}
       hasSource={roomState?.source !== null && roomState?.source !== undefined}
       {joinedPlayback}
       {autoplayBlocked}
