@@ -28,6 +28,7 @@ type PendingPlay = {
   promise: Promise<void>;
   resolve: () => void;
   reject: (err: Error) => void;
+  progressTicks: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -124,6 +125,9 @@ export class RutubePlayerAdapter implements PlayerAdapter {
   #suppressGuardPause = false;
   #inAd = false;
   #buffering = false;
+  // Rutube's explicit loading states can precede "playing", when the stall watchdog is idle.
+  #loadingMedia = false;
+  #seekingMedia = false;
   #currentTime = 0;
   #duration = 0;
   #volume = 1;
@@ -180,6 +184,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
   #setBuffering(next: boolean): void {
     if (this.#buffering === next) return;
     this.#buffering = next;
+    if (this.#pendingPlay) this.#startPendingPlayTimer(this.#pendingPlay);
     this.#emit('buffering', next);
   }
 
@@ -210,7 +215,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
 
   #startPendingPlayTimer(pending: PendingPlay): void {
     this.#clearPendingPlayTimer(pending);
-    if (this.#inAd) return;
+    if (this.#inAd || this.#loadingMedia || this.#seekingMedia || this.#buffering) return;
     pending.timer = setTimeout(() => {
       if (!this.#pendingPlay || this.#pendingPlay.promise !== pending.promise) return;
       this.#pendingPlay = null;
@@ -271,6 +276,19 @@ export class RutubePlayerAdapter implements PlayerAdapter {
     }
   }
 
+  #confirmPlayback(): void {
+    this.#loadingMedia = this.#seekingMedia = false;
+    const wasPlaying = this.#state === 'playing';
+    this.#state = 'playing';
+    this.#intendedPlaying = true;
+    this.#suppressGuardPause = false;
+    this.#lastTimeUpdateMs = Date.now();
+    this.#resolvePendingPlay();
+    if (!wasPlaying) {
+      this.#emit('play');
+    }
+  }
+
   #resolvePendingPlay(): void {
     if (!this.#pendingPlay) return;
     const pending = this.#pendingPlay;
@@ -315,6 +333,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
     this.#suppressGuardPause = false;
     this.#inAd = false;
     this.#buffering = false;
+    this.#loadingMedia = this.#seekingMedia = false;
     this.#currentTime = 0;
     this.#duration = 0;
     this.#volume = 1;
@@ -358,24 +377,23 @@ export class RutubePlayerAdapter implements PlayerAdapter {
             this.#sendCommand('player:pause', {});
             return;
           }
-          const wasPlaying = this.#state === 'playing';
-          this.#state = 'playing';
-          this.#intendedPlaying = true;
-          this.#suppressGuardPause = false;
-          this.#lastTimeUpdateMs = Date.now();
-          this.#resolvePendingPlay();
-          if (!wasPlaying) {
-            this.#emit('play');
+          this.#confirmPlayback();
+          return;
+        }
+
+        if (rawState === 'seeking' || rawState === 'seeked' || rawState === 'buffering') {
+          if (rawState === 'buffering') this.#loadingMedia = true;
+          else this.#seekingMedia = rawState === 'seeking';
+          if (this.#pendingPlay) {
+            this.#pendingPlay.progressTicks = 0;
+            this.#startPendingPlayTimer(this.#pendingPlay);
           }
           return;
         }
 
-        if (rawState === 'seeking') {
-          // Live Rutube emits "seeking" while scrubbing/seeking; leave playback status unchanged.
-          return;
-        }
-
         if (rawState === 'paused' || rawState === 'pause' || rawState === 'stopped') {
+          this.#loadingMedia = this.#seekingMedia = false;
+          if (this.#pendingPlay && !this.#pendingPlay.timer) this.#startPendingPlayTimer(this.#pendingPlay);
           const nextState: PlaybackStatus = rawState === 'stopped' ? 'stopped' : 'paused';
           this.#setBuffering(false);
           if (this.#inAd) {
@@ -415,6 +433,17 @@ export class RutubePlayerAdapter implements PlayerAdapter {
         const hadTimeUpdate = this.#hasTimeUpdate;
         this.#currentTime = Math.max(0, time);
         this.#hasTimeUpdate = true;
+
+        // A seek jump alone is not proof of playback. Rutube sometimes sends several
+        // advancing timestamps before its next "playing" event (or omits it entirely).
+        if (this.#pendingPlay) {
+          const delta = this.#currentTime - prevTime;
+          if (hadTimeUpdate && this.#pendingSeekTarget === null && delta > 0 && delta <= SEEK_TOLERANCE_SEC) {
+            if (++this.#pendingPlay.progressTicks >= 2) this.#confirmPlayback();
+          } else {
+            this.#pendingPlay.progressTicks = 0;
+          }
+        }
 
         const dtSec =
           this.#state === 'playing' && !wasBuffering
@@ -495,6 +524,8 @@ export class RutubePlayerAdapter implements PlayerAdapter {
       }
 
       case 'player:playComplete': {
+        this.#abortPendingPlay('Воспроизведение завершено.');
+        this.#loadingMedia = this.#seekingMedia = false;
         this.#setBuffering(false);
         this.#setInAd(false);
         this.#state = 'ended';
@@ -613,6 +644,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
       resolve: resolvePlay,
       reject: rejectPlay,
       timer: null,
+      progressTicks: 0,
     };
     this.#pendingPlay = pending;
 
@@ -625,6 +657,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
 
   pause(): void {
     this.#abortPendingPlay('Воспроизведение отменено паузой.');
+    this.#loadingMedia = this.#seekingMedia = false;
     this.#intendedPlaying = false;
     this.#suppressGuardPause = false;
     this.#setBuffering(false);

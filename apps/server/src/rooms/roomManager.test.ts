@@ -14,6 +14,25 @@ const testSource = {
 };
 
 describe('RoomManager empty-room, shutdown, and DB-load pause guarantees', () => {
+  it('removes departed clients only when their last tab disconnects', () => {
+    const db = openSqliteDatabase(':memory:');
+    runMigrations(db);
+    const repo = new RoomRepository(db);
+    const manager = new RoomManager(repo);
+    const room = repo.createRoom({
+      maxParticipants: 2, passwordHash: null, initialState: createInitialRoomState(0), nowMs: 0,
+    });
+    for (let n = 0; n < 4; n++) {
+      const guest = { roomId: room.id, clientId: 'guest-' + n, name: 'Зритель', avatar: '🦊' };
+      manager.joinRoom({ ...guest, socketId: 'tab1' });
+      manager.joinRoom({ ...guest, socketId: 'tab2' });
+      expect(manager.leaveSocket(room.id, guest.clientId, 'tab1').participants).toHaveLength(1);
+      expect(manager.leaveSocket(room.id, guest.clientId, 'tab2').participants).toEqual([]);
+      expect(manager.getParticipants(room.id)).toEqual([]);
+    }
+    db.close();
+  });
+
   it('pauses room and preserves current position when the last participant disconnects', () => {
     const db = openSqliteDatabase(':memory:');
     runMigrations(db);

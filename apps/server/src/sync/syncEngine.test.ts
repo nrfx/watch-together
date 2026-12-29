@@ -143,7 +143,7 @@ describe('SyncEngine', () => {
     const left = manager.leaveSocket(room.id, 'client-bbb2', 'sock-b', 10_000);
     expect(left.stateChanged).toBe(true);
     expect(left.state?.waitingFor).toEqual([]);
-    expect(left.participants.find((p) => p.id === 'client-bbb2')?.status).toBe('disconnected');
+    expect(left.participants.some((p) => p.id === 'client-bbb2')).toBe(false);
 
     db.close();
   });

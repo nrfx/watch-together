@@ -832,6 +832,45 @@ describe('RutubePlayerAdapter', () => {
     adapter.destroy();
   });
 
+  it('excludes long seek and buffering states from the autoplay timeout', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const iframe = await loadAndReady(adapter);
+    adapter.seek(487);
+    const play = adapter.play();
+    const rejected = vi.fn();
+    void play.catch(rejected);
+    emitFromIframe(iframe, 'player:changeState', { state: 'seeking' });
+    await vi.advanceTimersByTimeAsync(5000);
+    emitFromIframe(iframe, 'player:changeState', { state: 'buffering' });
+    emitFromIframe(iframe, 'player:changeState', { state: 'seeked' });
+    emitFromIframe(iframe, 'player:currentTime', { time: 487 });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(rejected).not.toHaveBeenCalled();
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    await expect(play).resolves.toBeUndefined();
+    adapter.destroy();
+  });
+
+  it('recognizes steady time progress without a playing event after a distant seek', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const iframe = await loadAndReady(adapter);
+    emitFromIframe(iframe, 'player:currentTime', { time: 96 });
+    adapter.seek(487);
+    const play = adapter.play();
+    const resolved = vi.fn();
+    void play.then(resolved, () => {});
+    emitFromIframe(iframe, 'player:currentTime', { time: 487 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(resolved).not.toHaveBeenCalled();
+    for (const time of [487.5, 488, 488.5]) {
+      emitFromIframe(iframe, 'player:currentTime', { time });
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(resolved).toHaveBeenCalledOnce();
+    expect(adapter.getPlaybackState().paused).toBe(false);
+    adapter.destroy();
+  });
+
   it('pauses the 3.5s autoplay timeout during ads (adStart and rollState) and resumes it on adEnd/complete', async () => {
     const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
     const iframe = await loadAndReady(adapter);
