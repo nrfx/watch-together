@@ -22,6 +22,7 @@ export type PlayerPlaybackState = {
   paused: boolean;
   readyState: number;
   playbackRate: number;
+  seeking?: boolean;
 };
 
 export interface PlayerAdapter {

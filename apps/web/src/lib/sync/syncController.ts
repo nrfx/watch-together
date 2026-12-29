@@ -264,6 +264,11 @@ export class SyncController {
     const isPlaying = this.#state.playing && this.#state.waitingFor.length === 0;
     const isBlocked = this.#inAd || this.#autoplayBlocked;
 
+    const currentPlaybackState = this.#adapter.getPlaybackState?.();
+    if (currentPlaybackState?.seeking === false) {
+      this.#echoGuard.clearStaleSeeks(actualSec);
+    }
+
     const pending = this.#pendingLeadCheck;
     if (pending && nowMs >= pending.dueAtMs) {
       this.#cancelPendingLeadCheck();
@@ -445,7 +450,7 @@ export class SyncController {
       const isPlayStart = !this.#wasShouldPlay;
       const isBigJump = Math.abs(targetSec - currentSec) > 0.35;
       const shouldSeek =
-        sourceJustLoaded ||
+        (sourceJustLoaded && Math.abs(desiredSec - currentSec) >= 0.01) ||
         isBigJump ||
         (isPlayStart &&
           this.#leadEstimator.hasSamples() &&
@@ -504,8 +509,11 @@ export class SyncController {
       this.#wasShouldPlay = false;
       this.#cancelPendingLeadCheck();
       this.#driftController.clearSustained();
-      if (sourceJustLoaded || Math.abs(targetSec - currentSec) > 0.35) {
-        const pausedTarget = this.#clampSeekTarget(targetSec);
+      const pausedTarget = this.#clampSeekTarget(targetSec);
+      if (
+        (sourceJustLoaded && Math.abs(pausedTarget - currentSec) >= 0.01) ||
+        Math.abs(targetSec - currentSec) > 0.35
+      ) {
         this.#echoGuard.markProgrammatic('seek', { targetSec: pausedTarget });
         this.#echoGuard.runRemote(() => this.#adapter.seek(pausedTarget));
       }

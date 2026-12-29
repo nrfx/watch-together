@@ -747,5 +747,66 @@ describe('SyncController lead-compensated seek sync (0.3-0.5s play/seek delay mo
 
     ctrl.destroy();
   });
+
+  it('does not echo a programmatic seek delayed by 3s back to the room, and still allows a subsequent user seek', async () => {
+    let now = 50_000;
+    const adapter = new DelayedFakeAdapter(() => now, [0.0]);
+    const sentCommands: SyncCommand[] = [];
+
+    const ctrl = new SyncController(
+      adapter,
+      makeClock(() => now),
+      {
+        sendCommand: (cmd) => sentCommands.push(cmd),
+        sendBuffering: () => {},
+        sendAd: () => {},
+        requestState: () => {},
+        onAutoplayBlocked: () => {},
+        onError: () => {},
+      },
+      { nowFn: () => now, driftIntervalMs: 60_000 },
+    );
+
+    const baseState: RoomState = {
+      seq: 1,
+      source,
+      playing: true,
+      anchorPositionSec: 10,
+      anchorServerMs: now,
+      rate: 1,
+      waitingFor: [],
+    };
+    await ctrl.applyRoomState(baseState);
+    await ctrl.joinPlayback();
+    await flushMicrotasks();
+
+    // Remote programmatic seek to 40s.
+    await ctrl.applyRoomState({
+      ...baseState,
+      seq: 2,
+      playing: true,
+      anchorPositionSec: 40,
+      anchorServerMs: now,
+    });
+    await flushMicrotasks();
+    sentCommands.length = 0;
+
+    // 3 seconds pass before seeked(40.02) finally arrives (server target is now 43s, |40.02 - 43| > 0.75).
+    now += 3_000;
+    adapter.emit('seek', 40.02);
+    expect(sentCommands).toEqual([]);
+
+    // Subsequent genuine user scrub to 65s must be forwarded to the room.
+    adapter.emit('seek', 65);
+    expect(sentCommands).toEqual([
+      {
+        type: 'seek',
+        baseSeq: 2,
+        positionSec: 65,
+      },
+    ]);
+
+    ctrl.destroy();
+  });
 });
 

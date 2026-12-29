@@ -95,6 +95,35 @@ describe('EchoGuard', () => {
     expect(guard.shouldSuppress('seek', 25.0)).toBe(false);
   });
 
+  it('suppresses programmatic seek completion even after 3 seconds (past old 1.2s TTL) and allows subsequent user seek', () => {
+    let now = 1_000;
+    const guard = new EchoGuard(() => now);
+
+    guard.markProgrammatic('seek', { targetSec: 40 });
+    now += 3_000;
+
+    // Delayed seeked event from programmatic seek must still be suppressed and consumed.
+    expect(guard.shouldSuppress('seek', 40.05)).toBe(true);
+    // Next seek event after completion must be treated as a user seek.
+    expect(guard.shouldSuppress('seek', 40.1)).toBe(false);
+  });
+
+  it('clears superseded rapid seeks on final seeked and aborts pending seeks on far user scrub', () => {
+    const guard = new EchoGuard(() => 1_000);
+
+    guard.markProgrammatic('seek', { targetSec: 20 });
+    guard.markProgrammatic('seek', { targetSec: 30 });
+    // Browser only emits seeked for final position 30 -> clears both 20 and 30.
+    expect(guard.shouldSuppress('seek', 30)).toBe(true);
+    expect(guard.shouldSuppress('seek', 20)).toBe(false);
+
+    // User scrubs far away (120) while slow programmatic seek (40) is pending.
+    guard.markProgrammatic('seek', { targetSec: 40 });
+    expect(guard.shouldSuppress('seek', 120)).toBe(false);
+    // Pending seek was aborted by the user scrub.
+    expect(guard.shouldSuppress('seek', 40)).toBe(false);
+  });
+
   it('prevents infinite pause/play/seek feedback loop between two SyncControllers', async () => {
     let now = 10_000;
     let state: RoomState = {
