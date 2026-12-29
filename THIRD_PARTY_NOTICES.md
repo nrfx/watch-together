@@ -1,4 +1,4 @@
-# Сторонние материалы чата
+# Сторонние материалы
 
 ## Noto Animated Emoji by Google
 
@@ -18,3 +18,8 @@
 - [emoji-picker-element-data](https://github.com/nolanlawson/emoji-picker-element-data) — русские данные CLDR.
 
 Оба пакета распространяются по [лицензии Apache 2.0](apps/web/public/licenses/emoji-picker-element.txt).
+
+## Шрифт и значки
+
+- [Onest](https://github.com/googlefonts/onest), The Onest Project Authors. Локальные файлы из `@fontsource-variable/onest` распространяются по [SIL Open Font License 1.1](apps/web/public/licenses/onest.txt).
+- [Lucide](https://lucide.dev/), Lucide Icons and Contributors. Значки интерфейса и адаптированная для логотипа иконка Popcorn используются по [лицензиям Lucide и Feather](apps/web/public/licenses/lucide.txt).

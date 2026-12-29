@@ -37,6 +37,11 @@ export async function buildApp(config: ServerConfig) {
     origin: config.corsOrigin ? config.corsOrigin.split(',').map((s) => s.trim()) : true,
   });
 
+  // A service worker installs the entire shell in one burst. Keep the same
+  // per-IP limit for each static file without consuming the shared API quota.
+  fastify.addHook('onRoute', route => {
+    if (route.config && 'file' in route.config) route.config.rateLimit = {};
+  });
   await fastify.register(rateLimit, {
     max: 120,
     timeWindow: '1 minute',

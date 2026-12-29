@@ -7,7 +7,8 @@
   import StickerImage from './StickerImage.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
 
-  let { socket, selfId, uploadToken }: {
+  let { socket, selfId, uploadToken, visible, onClose }: {
+    visible: boolean; onClose: () => void;
     socket: RoomSocket; selfId: string; uploadToken: string;
   } = $props();
 
@@ -26,6 +27,11 @@
   onMount(() => chat.listen());
   $effect(() => {
     if (uploadToken) void untrack(() => chat.history());
+  });
+
+  $effect(() => {
+    if (visible) void tick().then(bottom);
+    else panel = null;
   });
 
   function bottom() {
@@ -81,7 +87,7 @@
     fileInput.value = '';
     if (!file || !online || uploading) return;
     if (file.size > stickerLimit) {
-      chat.error = 'Максимальный размер — 512 КБ.';
+      chat.error = 'Максимальный размер 512 КБ.';
       return;
     }
     const form = new FormData();
@@ -107,7 +113,7 @@
 </script>
 
 <section class="chat" aria-label="Чат комнаты" data-testid="chat">
-  <header class="flex items-center gap-2 border-b border-border px-4 py-3">
+  <header class="flex items-center gap-2 border-b border-border py-1 pl-4 pr-1">
     <MessageCircle size={18} class="text-accent" />
     <h2 class="font-semibold">Чат</h2>
     {#if !online}
@@ -117,6 +123,9 @@
         {chat.typing.map(t => t.name).join(', ')} {chat.typing.length > 1 ? 'печатают' : 'печатает'}…
       </span>
     {/if}
+    <button class="tool ml-auto" aria-label="Закрыть чат" data-testid="close-chat-btn" onclick={onClose}>
+      <X size={18} />
+    </button>
   </header>
 
   <div class="history" bind:this={scroll} role="log" aria-label="Сообщения" data-testid="chat-log">
@@ -146,7 +155,7 @@
           {:else}
             <p class="bubble">{m.body}</p>
           {/if}
-          <div class="mt-1 flex items-center gap-1 text-[11px] text-muted">
+          <div class="mt-1 flex items-center gap-1 text-xs text-muted">
             <time datetime={new Date(m.createdAtMs).toISOString()}>{clock.format(m.createdAtMs)}</time>
             {#if m.senderId === selfId}
               {#if m.delivered}
@@ -229,14 +238,12 @@
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
     min-width: 0;
-    height: clamp(440px, 60dvh, 590px);
+    height: 100%;
     border: 1px solid var(--color-border);
     border-radius: 1rem;
     background: var(--color-surface);
   }
-  @media (min-width: 1024px) {
-    .chat { contain: size; height: auto; min-height: 480px; }
-  }
+
   .history {
     padding: .75rem 1rem;
     overflow-y: auto;
@@ -250,13 +257,13 @@
   .bubble {
     max-width: 88%;
     white-space: pre-wrap;
-    font-size: .9375rem;
+    font-size: 1rem;
     line-height: 1.4;
     padding: .55rem .8rem;
     border-radius: 1rem 1rem 1rem .25rem;
-    background: #302e2a;
+    background: #2b2a30;
   }
-  .mine .bubble { background: #513821; border-radius: 1rem 1rem .25rem 1rem; }
+  .mine .bubble { background: #51361f; border-radius: 1rem 1rem .25rem 1rem; }
   button { min-height: 44px; min-width: 44px; cursor: pointer; }
   button:disabled { opacity: .48; cursor: default; }
   form button, .tray button { display: flex; align-items: center; justify-content: center; color: var(--color-muted); }
@@ -272,7 +279,17 @@
     box-shadow: 0 -12px 20px #0002;
     border-radius: 1rem 1rem 0 0;
     z-index: 20;
+    max-height: min(440px, calc(var(--vvh, 100dvh) - 106px));
+    overflow-y: auto;
   }
-  .tray a { text-decoration: underline; text-underline-offset: 3px; }
-  textarea { field-sizing: content; max-height: 7rem; }
+  .tray a { display: inline-flex; min-height: 44px; align-items: center; text-decoration: underline; text-underline-offset: 3px; }
+  textarea { field-sizing: content; max-height: min(7rem, 16dvh); }
+  @media (max-width: 1024px) {
+    :global(html[data-keyboard]) .chat:focus-within { grid-template-rows: minmax(0, 1fr) auto; }
+    :global(html[data-keyboard]) .chat:focus-within header,
+    :global(html[data-keyboard]) .chat:focus-within [role="group"] { display: none; }
+    :global(html[data-keyboard]) .chat:focus-within .history { padding-block: 0; }
+    :global(html[data-keyboard]) .chat:focus-within form { margin: 4px; }
+    :global(html[data-keyboard]) .chat:focus-within textarea { max-height: 44px; }
+  }
 </style>

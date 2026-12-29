@@ -219,7 +219,7 @@
 
 <section
   data-testid="sync-diagnostics-panel"
-  class="flex flex-col gap-3 rounded-2xl border border-accent/40 bg-surface px-4 py-3 text-xs text-ink"
+  class="break-words [overflow-wrap:anywhere] flex flex-col gap-3 rounded-2xl border border-accent/40 bg-surface px-4 py-3 text-xs text-ink"
 >
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex flex-wrap items-center gap-2">
@@ -242,7 +242,7 @@
         type="button"
         onclick={handleCopyJson}
         data-testid="diag-copy-json-btn"
-        class="flex min-h-11 items-center gap-1.5 rounded-xl bg-accent px-3 text-xs font-medium text-bg transition-colors hover:bg-accent-hover"
+        class="flex min-h-11 items-center gap-1.5 rounded-xl bg-accent px-3 text-xs font-medium text-bg hover:bg-accent-hover"
       >
         {#if copyMessage && !copyError}
           <Check size={14} />
@@ -255,7 +255,7 @@
         type="button"
         onclick={handleDownloadJson}
         data-testid="diag-download-json-btn"
-        class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-xs font-medium text-ink transition-colors hover:border-accent"
+        class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-xs font-medium text-ink hover:border-accent"
       >
         <Download size={14} />
         Скачать JSON
@@ -266,7 +266,7 @@
           expanded = !expanded;
         }}
         data-testid="diag-toggle-details-btn"
-        class="flex min-h-11 items-center gap-1 rounded-xl border border-border bg-surface-2 px-3 text-xs font-medium text-ink transition-colors hover:border-accent"
+        class="flex min-h-11 items-center gap-1 rounded-xl border border-border bg-surface-2 px-3 text-xs font-medium text-ink hover:border-accent"
       >
         {#if expanded}
           <ChevronUp size={14} />
@@ -291,15 +291,15 @@
 
   <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6 tabular-nums">
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">targetSec / actualSec</div>
+      <div class="text-xs text-muted">targetSec / actualSec</div>
       <div class="mt-0.5 font-medium">{formatNum(sample?.targetSec, 3)} / {formatNum(sample?.actualSec, 3)} с</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">driftSec (цель − факт)</div>
+      <div class="text-xs text-muted">driftSec (цель − факт)</div>
       <div class="mt-0.5 font-medium">{formatNum(sample?.driftSec, 3)} с</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2" data-testid="diag-lead-tile">
-      <div class="text-[11px] text-muted">lead (медиана)</div>
+      <div class="text-xs text-muted">lead (медиана)</div>
       <div class="mt-0.5 font-medium text-accent">
         {sample?.leadSec !== null && sample?.leadSec !== undefined
           ? `${formatNum(sample.leadSec, 3)} с (${sample.leadSamplesCount})`
@@ -307,18 +307,18 @@
       </div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">requestedRate</div>
+      <div class="text-xs text-muted">requestedRate</div>
       <div class="mt-0.5 font-medium">{formatNum(sample?.requestedRate, 3)}x</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">video.playbackRate</div>
+      <div class="text-xs text-muted">video.playbackRate</div>
       <div class="mt-0.5 font-medium">
         {formatNum(sample?.videoPlaybackRate, 3)}x
         <span class="text-muted">(def {formatNum(sample?.videoDefaultPlaybackRate, 2)})</span>
       </div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">effectiveRate (3–5 с)</div>
+      <div class="text-xs text-muted">effectiveRate (3–5 с)</div>
       <div class="mt-0.5 font-medium text-accent">
         {sample?.effectiveRateEstimate !== null && sample?.effectiveRateEstimate !== undefined
           ? `${formatNum(sample.effectiveRateEstimate, 4)}x`
@@ -326,31 +326,31 @@
       </div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">RTT (min / тек.)</div>
+      <div class="text-xs text-muted">RTT (min / тек.)</div>
       <div class="mt-0.5 font-medium">{formatNum(sample?.minRttMs, 1)} / {formatNum(sample?.currentRttMs, 1)} мс</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">offsetMs</div>
+      <div class="text-xs text-muted">offsetMs</div>
       <div class="mt-0.5 font-medium">{formatNum(sample?.offsetMs, 1)} мс</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">serverNowMs</div>
+      <div class="text-xs text-muted">serverNowMs</div>
       <div class="mt-0.5 font-medium">{sample?.serverNowMs !== null && sample?.serverNowMs !== undefined ? Math.round(sample.serverNowMs) : '—'}</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">readyState / networkState</div>
+      <div class="text-xs text-muted">readyState / networkState</div>
       <div class="mt-0.5 font-medium">{sample?.readyState ?? '—'} / {sample?.networkState ?? '—'}</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">paused / seeking</div>
+      <div class="text-xs text-muted">paused / seeking</div>
       <div class="mt-0.5 font-medium">{formatBool(sample?.paused)} / {formatBool(sample?.seeking)}</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">buffering (адаптер / отчёт)</div>
+      <div class="text-xs text-muted">buffering (адаптер / отчёт)</div>
       <div class="mt-0.5 font-medium">{formatBool(sample?.buffering)} / {formatBool(sample?.reportedBuffering)}</div>
     </div>
     <div class="rounded-xl border border-border bg-bg px-2.5 py-2">
-      <div class="text-[11px] text-muted">visibilityState</div>
+      <div class="text-xs text-muted">visibilityState</div>
       <div class="mt-0.5 font-medium">{sample?.visibilityState ?? '—'}</div>
     </div>
   </div>
@@ -389,7 +389,7 @@
                 {row.m ? `${row.m.perfNowMs.toFixed(0)} мс` : '—'}
               </span>
             </div>
-            <div class="mt-0.5 break-all text-[11px] text-muted">
+            <div class="mt-0.5 break-all text-xs text-muted">
               {formatMilestoneDetails(row.m)}
             </div>
           </div>
@@ -402,13 +402,13 @@
           value={rawJsonText}
           data-testid="diag-raw-json"
           aria-label="JSON-лог диагностики"
-          class="h-48 w-full rounded-xl border border-border bg-bg p-2 font-mono text-[11px] text-ink"
+          class="h-48 w-full rounded-xl border border-border bg-bg p-2 text-xs text-ink"
         ></textarea>
       {/if}
 
       <div class="flex flex-col gap-1.5">
         <span class="font-medium text-ink">Последние события (15)</span>
-        <div class="max-h-56 overflow-auto rounded-xl border border-border bg-bg p-2 font-mono text-[11px] tabular-nums">
+        <div class="max-h-56 overflow-auto rounded-xl border border-border bg-bg p-2 text-xs tabular-nums">
           {#if snapshot.recentEvents.length === 0}
             <p class="text-muted">Событий пока нет.</p>
           {:else}
