@@ -341,6 +341,7 @@ describe('SyncDiagnostics', () => {
     perfMs += 10;
     diag.recordRoomJoinAck({
       ok: true,
+      uploadToken: 'test-token',
       snapshot: {
         roomId: 'room-3',
         selfId: 'client-c',

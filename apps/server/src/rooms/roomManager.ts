@@ -236,9 +236,7 @@ export class RoomManager {
     participant.socketIds.delete(socketId);
     let stateChanged = false;
     if (participant.socketIds.size === 0) {
-      participant.connected = false;
-      participant.watching = false;
-      participant.waitingReasons = { buffering: false, ad: false, manual: false };
+      room.participants.delete(clientId);
       if (this.#countConnected(room) === 0) {
         // Freeze current position (respecting any active waitingFor) before clearing flags.
         stateChanged = this.#pauseRoomState(room, nowMs, true);

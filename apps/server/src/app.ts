@@ -16,6 +16,9 @@ import { runMigrations } from './db/migrations.js';
 import { RoomRepository } from './rooms/roomRepository.js';
 import { RoomManager } from './rooms/roomManager.js';
 import { registerRoomRoutes } from './rooms/roomRoutes.js';
+import { ChatRepository } from './chat/chatRepository.js';
+import { RoomChat } from './chat/chatHandlers.js';
+import { registerStickerRoutes } from './chat/stickerRoutes.js';
 import { registerSocketHandlers } from './sync/socketHandlers.js';
 
 export async function buildApp(config: ServerConfig) {
@@ -58,7 +61,9 @@ export async function buildApp(config: ServerConfig) {
     },
   });
 
-  registerSocketHandlers(io, manager);
+  const chat = new RoomChat(io, manager, new ChatRepository(db));
+  await registerStickerRoutes(fastify, chat);
+  registerSocketHandlers(io, manager, chat);
 
   const webDistExists = fs.existsSync(path.join(config.webDistDir, 'index.html'));
   if (webDistExists) {
