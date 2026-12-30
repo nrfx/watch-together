@@ -24,8 +24,8 @@ export default defineConfig({
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        background_color: '#0e0d0f',
-        theme_color: '#0e0d0f',
+        background_color: '#061226',
+        theme_color: '#061226',
         icons: [
           { src: '/icons/192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icons/512.png', sizes: '512x512', type: 'image/png' },
@@ -34,7 +34,7 @@ export default defineConfig({
       },
       workbox: {
         // Cache only the app shell. Room state, uploads, chat and streams stay online.
-        globPatterns: ['index.html', 'registerSW.js', 'assets/index-*.{js,css}', 'assets/onest-{cyrillic,extra,latin}-wght-*.woff2', 'icons/*.{png,svg}', 'movie-night.webp'],
+        globPatterns: ['index.html', 'registerSW.js', 'assets/index-*.{js,css}', 'assets/{golos-text,lora}-{cyrillic,extra,latin}-wght-*.woff2', 'icons/*.{png,svg}', 'movie-night.webp'],
         navigateFallbackAllowlist: [/^\/(?:r\/[A-Za-z0-9_-]+\/?)?(?:\?.*)?$/],
         navigateFallbackDenylist: [/^\/(?:api|socket\.io)(?:\/|\?|$)/],
         cleanupOutdatedCaches: true,

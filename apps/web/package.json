@@ -13,7 +13,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fontsource-variable/onest": "^6.0.1",
+    "@fontsource-variable/golos-text": "^6.0.0",
+    "@fontsource-variable/lora": "^6.0.1",
     "@lucide/svelte": "^1.96.0",
     "@watch-together/shared": "workspace:*",
     "emoji-picker-element": "1.30.2",

@@ -45,6 +45,7 @@ test('ручной режим — общий отсчёт, сигналы, та�
   await expect(page.getByTestId('chat-log')).toContainText('Продолжаем');
   await page.getByTestId('join-playback-btn').click();
   const http = 'http://example.org/watch';
+  await page.getByRole('button', { name: 'Сменить видео' }).click();
   await page.getByTestId('source-url-input').fill(http);
   await page.getByTestId('load-source-btn').click();
   for (const viewer of [page, phone]) {

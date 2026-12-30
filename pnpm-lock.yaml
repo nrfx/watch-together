@@ -249,7 +249,10 @@ importers:
 
   apps/web:
     dependencies:
-      '@fontsource-variable/onest':
+      '@fontsource-variable/golos-text':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource-variable/lora':
         specifier: ^6.0.1
         version: 6.0.1
       '@lucide/svelte':
@@ -1024,8 +1027,11 @@ packages:
   '@fastify/static@11.0.0':
     resolution: {integrity: sha512-QCa8K1wesN35bBXnI0zmXJWjUoisrTtiaXJpbGBUjWH6vATzQ9B0Z4GVjmoF08N7CtLHAOvUWzpUqxrFIJBuMQ==}
 
-  '@fontsource-variable/onest@6.0.1':
-    resolution: {integrity: sha512-ymKWxa6+mKh7KUeYizYFyLdnNVj0NiM/QdaYMpHNOS/ePFyw5lw8uFesgjWZ7LZiCzRWQQFX0wR0khcVhlzCUw==}
+  '@fontsource-variable/golos-text@6.0.0':
+    resolution: {integrity: sha512-yNso1LPAPR9PyX9bzgVTIIrLKGxIXoMTivdr6wP1rBCxVDSUOlNBFpAzrfmkMi8lKpUBc0cUGr+eXedF1m3kIw==}
+
+  '@fontsource-variable/lora@6.0.1':
+    resolution: {integrity: sha512-1fPtwynkNqGzY6aM5zlGQxA+akDED07+AdyQw49XWrSuk9Zt13AcLop6Y1PovZaygMz8p69xfboiveoglqFsvQ==}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -4179,7 +4185,9 @@ snapshots:
       fastq: 1.20.5
       glob: 14.0.9
 
-  '@fontsource-variable/onest@6.0.1': {}
+  '@fontsource-variable/golos-text@6.0.0': {}
+
+  '@fontsource-variable/lora@6.0.1': {}
 
   '@img/colour@1.1.0': {}
 

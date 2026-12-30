@@ -1,18 +1,21 @@
-@import "@fontsource-variable/onest";
+@import "@fontsource-variable/golos-text";
+@import "@fontsource-variable/lora";
+@import "@fontsource-variable/lora/wght-italic.css";
 @import "tailwindcss";
 
 @theme {
-  --color-bg: #0e0d0f;
-  --color-surface: #19181c;
-  --color-surface-2: #242328;
-  --color-border: #38363b;
-  --color-ink: #faf6f0;
-  --color-muted: #b4afb9;
-  --color-accent: #ffb355;
-  --color-accent-hover: #ffc574;
+  --color-bg: #061226;
+  --color-surface: #101f36;
+  --color-surface-2: #1c304d;
+  --color-border: #354761;
+  --color-ink: #fff8e9;
+  --color-muted: #afbdd4;
+  --color-accent: #ffc671;
+  --color-accent-hover: #ffda96;
   --color-danger: #ff948b;
   --color-ok: #89d3aa;
-  --font-sans: 'Onest Variable', system-ui, sans-serif;
+  --font-sans: 'Golos Text Variable', system-ui, sans-serif;
+  --font-display: 'Lora Variable', Georgia, serif;
   --text-xs: .8125rem;
   --text-sm: .875rem;
   --text-base: 1rem;
@@ -42,7 +45,7 @@ button:focus-visible, a:focus-visible {
   outline-offset: 3px;
 }
 ::selection { color: var(--color-bg); background: var(--color-accent); }
-input::placeholder, textarea::placeholder { color: #a19ca6; opacity: 1; }
+input::placeholder, textarea::placeholder { color: var(--color-muted); opacity: 1; }
 input, textarea { min-width: 0; font-size: 1rem; }
 .action, .quiet, .tool {
   display: inline-flex;
@@ -57,7 +60,7 @@ input, textarea { min-width: 0; font-size: 1rem; }
   font-size: .875rem;
   transition: transform 160ms ease-out, opacity 160ms ease-out;
 }
-.action { background: var(--color-accent); color: #201406; }
+.action { background: var(--color-accent); color: #162036; }
 .action:hover:enabled { background: var(--color-accent-hover); }
 .quiet { background: var(--color-surface-2); color: var(--color-ink); }
 .tool { padding: 0 .65rem; color: var(--color-muted); }
@@ -67,7 +70,7 @@ input, textarea { min-width: 0; font-size: 1rem; }
   display: flex;
   align-items: center;
   min-height: 52px;
-  background: var(--color-surface);
+  background: #17263f;
   border: 1px solid var(--color-border);
   border-radius: .85rem;
   color: var(--color-muted);
@@ -85,7 +88,7 @@ dialog {
   width: min(420px, 92vw);
   max-height: 90dvh;
 }
-dialog::backdrop { background: #070609c9; }
+dialog::backdrop { background: #020a19cc; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important;
@@ -94,3 +97,16 @@ dialog::backdrop { background: #070609c9; }
     scroll-behavior: auto !important;
   }
 }
+
+.avatar-disc {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  font-size: 1.25rem;
+  line-height: 1;
+  background: #f8cf99;
+  border-radius: 50%;
+}
+.avatar-disc.self { background: #ffdfc6; }

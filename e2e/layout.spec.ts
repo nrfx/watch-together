@@ -26,7 +26,7 @@ async function watch(page: Page) {
 
 test('главная и вход по приглашению помещаются на первом экране', async ({ page }) => {
   await page.goto('/');
-  for (const size of [desktop, portrait]) {
+  for (const size of [desktop, landscape, { width: 320, height: 568 }, portrait]) {
     await page.setViewportSize(size);
     await checkLayout(page);
     await expect(page.getByTestId('create-room-btn')).toBeInViewport({ ratio: 1 });
@@ -120,7 +120,9 @@ test('поворот телефона включает видео с выдви�
   await expect.poll(() => theater.boundingBox()).toEqual({ x: 0, y: 0, ...landscape });
   await page.getByTestId('toggle-chat-btn').click();
   await expect(chat).toBeInViewport({ ratio: 1 });
-  await expect(page.getByTestId('fullscreen-btn')).toBeHidden();
+  await expect(page.getByTestId('fullscreen-btn')).toBeInViewport();
+  const picture = (await video!.boundingBox())!;
+  expect((await chat.boundingBox())!.x).toBeGreaterThanOrEqual(picture.x + picture.width);
   await expect(input).toHaveValue('Привет!');
   await checkLayout(page);
   await page.getByTestId('close-chat-btn').click();
@@ -142,6 +144,42 @@ test('при просмотре панель скрывается и возвр�
   await page.mouse.move(405, 305);
   await expect(controls).toHaveCSS('opacity', '1');
 });
+
+for (const [provider, url] of Object.entries({
+  YouTube: 'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+  VK: 'https://vkvideo.ru/video-123456_789012',
+  Rutube: 'https://rutube.ru/video/c6cc4d620b1d4338901770a44b3e82f4/',
+})) {
+  test(provider + ' — приглашение и управление не закрывают плеер', async ({ page }) => {
+    // The provider may be unavailable. Its allocated area must still be clear.
+    await page.route('https://**', route => route.abort());
+    await page.goto('/');
+    await page.getByTestId('create-room-btn').click();
+    await expect(page.getByTestId('participant-self')).toBeVisible();
+    await page.getByTestId('source-url-input').fill(url);
+    await page.getByTestId('load-source-btn').click();
+    const join = page.getByTestId('join-playback-btn');
+    const embed = page.getByTestId('embed-container');
+    const controls = page.getByRole('group', { name: 'Управление просмотром' });
+    await expect(join).toBeVisible();
+    await expect(embed).toBeVisible();
+    for (const viewport of [desktop, { width: 375, height: 667 }]) {
+      await page.setViewportSize(viewport);
+      const frame = (await embed.boundingBox())!;
+      expect(frame.width).toBeGreaterThanOrEqual(viewport.width * 0.6);
+      expect((await join.boundingBox())!.y).toBeGreaterThanOrEqual(frame.y + frame.height - 0.5);
+      expect((await controls.boundingBox())!.y).toBeGreaterThanOrEqual(frame.y + frame.height - 0.5);
+    }
+    await join.click();
+    await page.getByRole('button', { name: 'Стикеры', exact: true }).click();
+    const tray = page.getByRole('button', { name: 'Закрыть', exact: true });
+    await expect(tray).toBeVisible();
+    const chat = (await page.getByTestId('chat').boundingBox())!;
+    expect((await tray.boundingBox())!.y).toBeGreaterThanOrEqual(chat.y);
+    const frame = (await embed.boundingBox())!;
+    expect((await controls.boundingBox())!.y).toBeGreaterThanOrEqual(frame.y + frame.height - 0.5);
+  });
+}
 
 test('YouTube центрирует кадр 16:9 при повороте, масштабировании и прокрутке Safari', async ({ page }) => {
   // Exercise the real iframe layout without depending on the external player or a video stream.
@@ -186,6 +224,10 @@ test('YouTube центрирует кадр 16:9 при повороте, мас
   await page.getByTestId('load-source-btn').click();
   await page.getByTestId('join-playback-btn').click();
   const iframe = page.getByTestId('embed-container').locator('iframe');
+  const controls = page.getByRole('group', { name: 'Управление просмотром' });
+  await expect(iframe).toBeVisible();
+  const initial = (await iframe.boundingBox())!;
+  expect((await controls.boundingBox())!.y).toBeGreaterThanOrEqual(initial.y + initial.height);
   const original = await iframe.elementHandle();
   const image = iframe.contentFrame().locator('#image');
   const theater = page.getByTestId('theater');
@@ -195,17 +237,26 @@ test('YouTube центрирует кадр 16:9 при повороте, мас
 
   async function checkFrame(height: number, width = 852, left = 0) {
     await expect(theater).toHaveAttribute('data-overlay', 'true');
-    const expectedHeight = height - 21;
-    const expectedWidth = Math.min(width, expectedHeight * 16 / 9);
+    await expect(theater).toHaveCSS('height', height + 'px');
+    const toolbar = (await controls.boundingBox())!;
+    expect(toolbar.height).toBe(44);
+    const availableHeight = height - 21 - toolbar.height;
+    const chat = await page.getByTestId('chat').boundingBox();
+    const availableWidth = chat ? chat.x - 59 - left : width;
+    const center = left + (chat ? 59 : 0) + availableWidth / 2;
+    const expectedWidth = Math.min(availableWidth, availableHeight * 16 / 9);
+    const expectedHeight = expectedWidth * 9 / 16;
     for (const element of [image, iframe]) {
       await expect.poll(async () => {
         const rect = await element.boundingBox();
         if (!rect) return Infinity;
-        return Math.abs(rect.x + rect.width / 2 - (left + width / 2));
+        return Math.abs(rect.x + rect.width / 2 - center);
       }, { timeout: 3000 }).toBeLessThan(1);
       const rect = (await element.boundingBox())!;
       expect(Math.abs(rect.width - expectedWidth)).toBeLessThan(1);
       expect(Math.abs(rect.height - expectedHeight)).toBeLessThan(1);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(toolbar.y + 0.5);
+      if (chat) expect(rect.x + rect.width).toBeLessThanOrEqual(chat.x + 0.5);
     }
   }
 
@@ -236,7 +287,8 @@ test('YouTube центрирует кадр 16:9 при повороте, мас
     }).__watchTogetherDiagnostics;
     return diag.exportReport().events.filter(e => e.type === 'youtube:layout').at(-1)?.data;
   });
-  await expect.poll(lastLayout).toMatchObject({ height: 372 });
+  const chatFrame = (await iframe.boundingBox())!;
+  await expect.poll(lastLayout).toMatchObject({ height: chatFrame.height });
   await page.getByTestId('close-chat-btn').click();
   // iPhone Safari can resize and then pan just the visual viewport.
   await page.setViewportSize({ width: 896, height: 331 });

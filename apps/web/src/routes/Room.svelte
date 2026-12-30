@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import {
-    Check, CircleAlert, Copy, Film, Hand, Link2, LockKeyhole, Maximize, MessageCircle,
+    Check, ChevronDown, CircleAlert, UserRoundPlus, Film, Hand, Link2, LockKeyhole, Maximize, MessageCircle,
     Minimize, Pause, Play, RotateCcw, RotateCw, WifiOff, X,
   } from '@lucide/svelte';
   import ManualSyncBar from '../components/ManualSyncBar.svelte';
@@ -59,6 +59,7 @@
   let roomState = $state<RoomState | null>(null);
   let participants = $state<Participant[]>([]);
   let sourceInput = $state('');
+  let editingSource = $state(false);
   let sourceError = $state('');
   let playerError = $state<PlayerError | null>(null);
 
@@ -67,6 +68,7 @@
   let idle = $state(false);
   let idleTimer: ReturnType<typeof setTimeout>;
   const manual = $derived(roomState?.source?.kind === 'external');
+  const compactSource = $derived(joinedPlayback && !manual && Boolean(roomState?.source));
   const cinema = new Cinema(() => (joinedPlayback || manual) && Boolean(roomState?.source));
   const playing = $derived(!manual && joinedPlayback && roomState?.playing && !autoplayBlocked &&
     !playerError && connected && !roomState.waitingFor.length);
@@ -506,6 +508,7 @@
       await initialClockSyncPromise;
     }
     ensurePlayerController();
+    editingSource = false;
     controller?.userLoad(parsed.source);
   }
 
@@ -618,7 +621,7 @@
         {#each participants as p (p.id)}
           <div class="person" data-testid={'participant-' + (p.id === profile.clientId ? 'self' : 'partner')}
             title={p.name + ' · ' + statusLabel(p.status)}>
-            <span class="portrait">{p.avatar}</span>
+            <span class={["avatar-disc portrait", { self: p.id === profile.clientId }]} data-status={p.status}>{p.avatar}</span>
             <div class="min-w-0">
               <div class="truncate text-sm font-medium">{p.name}</div>
               <div class={'truncate text-xs ' + statusClass(p.status)}>{statusLabel(p.status)}</div>
@@ -629,7 +632,7 @@
       <button onclick={handleCopyLink} data-testid="copy-link-btn" class="quiet invite"
         aria-label={copied ? 'Скопировано' : 'Скопировать ссылку'} title="Скопировать ссылку">
         {#if copied}<Check size={18} class="text-ok"/><span>Скопировано</span>
-        {:else}<Copy size={17}/><span>Пригласить</span>{/if}
+        {:else}<UserRoundPlus size={19}/><span>Пригласить</span>{/if}
       </button>
     {/if}
   </header>
@@ -672,7 +675,7 @@
     <div class="theater" bind:this={theater} data-testid="theater" data-source={roomState?.source?.kind}
       data-full={cinema.full} data-overlay={cinema.overlay} data-chat={cinema.chat}>
       <div class="screen">
-        <form class="source" onsubmit={event => {
+        <form class="source" id="video-source" hidden={compactSource && !editingSource} onsubmit={event => {
           event.preventDefault();
           void handleLoadSource(sourceInput);
         }}>
@@ -721,13 +724,19 @@
               {#if roomState?.playing}<Pause size={18} fill="currentColor"/>{:else}<Play size={18} fill="currentColor"/>{/if}
             </button>
             <button onclick={() => handleSeekBy(-10)} disabled={!canPlay}
-              data-testid="seek-back-btn" aria-label="Назад на 10 секунд" class="tool">
-              <RotateCcw size={18}/><span>10</span>
+              data-testid="seek-back-btn" aria-label="Назад на 10 секунд" class="tool seek">
+              <RotateCcw size={24}/><span>10</span>
             </button>
             <button onclick={() => handleSeekBy(10)} disabled={!canPlay}
-              data-testid="seek-forward-btn" aria-label="Вперёд на 10 секунд" class="tool">
-              <RotateCw size={18}/><span>10</span>
+              data-testid="seek-forward-btn" aria-label="Вперёд на 10 секунд" class="tool seek">
+              <RotateCw size={24}/><span>10</span>
             </button>
+            {#if compactSource && !cinema.full}
+              <button type="button" class="tool change" aria-label="Сменить видео" aria-controls="video-source"
+                aria-expanded={editingSource} onclick={() => editingSource = !editingSource}>
+                <Link2 size={20}/><span>Сменить видео</span><ChevronDown size={16}/>
+              </button>
+            {/if}
             <button onclick={handleToggleHold} disabled={!roomState?.source || !connected}
               data-testid="hold-btn" class="tool hold" aria-pressed={holding}
               aria-label={holding ? 'Снять ожидание' : 'Подожди меня'}>
@@ -770,43 +779,50 @@
 
 <style>
   .room {
-    --gutter: clamp(12px, 3vw, 48px);
+    --gutter: clamp(12px, 2vw, 40px);
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    width: min(100%, 1640px);
+    gap: 1.25rem;
     min-height: 100dvh;
-    margin-inline: auto;
-    padding: calc(1rem + var(--safe-top)) max(var(--gutter), var(--safe-right)) calc(1rem + var(--safe-bottom)) max(var(--gutter), var(--safe-left));
+    padding: calc(1.25rem + var(--safe-top)) max(var(--gutter), var(--safe-right))
+      calc(1.75rem + var(--safe-bottom)) max(var(--gutter), var(--safe-left));
+    background: linear-gradient(#041028ec, #061226f5), url(/movie-night.webp) center / cover;
   }
-  .top, .source, .controls, .people, .person { display: flex; align-items: center; }
+  .top, .source:not([hidden]), .controls, .people, .person { display: flex; align-items: center; }
+  .top, .theater { width: min(100%, 1640px); margin-inline: auto; }
   .top { gap: 1.5rem; min-height: 48px; }
   .home { display: inline-flex; align-items: center; }
   .people { flex: 1; justify-content: safe center; gap: 1.5rem; overflow-x: auto; scrollbar-width: thin; }
   .person { flex-shrink: 0; gap: .6rem; max-width: 13rem; }
-  .portrait { display: grid; place-content: center; width: 38px; height: 38px; flex-shrink: 0;
-    font-size: 1.25rem; background: var(--color-surface-2); border-radius: 50%; }
-  .invite { flex-shrink: 0; }
+  .portrait { width: 39px; height: 39px; position: relative; font-size: 1.4rem; }
+  .portrait::after {
+    content: ""; position: absolute; bottom: -1px; right: -1px;
+    width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--color-bg);
+    background: var(--color-muted);
+  }
+  .portrait[data-status=watching]::after { background: var(--color-ok); }
+  .portrait:is([data-status=buffering], [data-status=ad])::after { background: var(--color-accent); }
+  .portrait[data-status=disconnected]::after { background: var(--color-danger); }
+  .invite { flex-shrink: 0; color: var(--color-accent); background: var(--color-bg); border: 1px solid #ffc67166; }
   .notice { width: min(100%, 380px); margin: auto; display: flex; flex-direction: column; gap: 1rem;
     align-items: center; text-align: center; padding-bottom: 5rem; }
-  .notice h1 { font-size: 1.65rem; font-weight: 650; letter-spacing: -.035em; }
-  .source { gap: .75rem; }
+  .notice h1 { font-family: var(--font-display); font-size: 1.75rem; font-weight: 600; letter-spacing: -.035em; }
+  .source { flex: none; gap: .75rem; }
   .sample { min-height: 52px; }
-  .theater { display: grid; gap: 1.25rem; min-width: 0; grid-template-columns: minmax(0, 1fr) 344px; }
+  .theater { display: grid; flex: 1; gap: 1.375rem; min-width: 0; grid-template-columns: minmax(0, 1fr) 344px; }
   .theater[data-chat=false] { grid-template-columns: minmax(0, 1fr); }
-  .screen { display: flex; flex-direction: column; gap: .875rem; min-width: 0; min-height: 0; position: relative; }
+  .screen { display: flex; flex-direction: column; justify-content: center; gap: 1rem; min-width: 0; min-height: 0; }
   .chat-dock { min-height: 0; min-width: 0; contain: size; }
-  .controls { gap: .25rem; padding: 5px 8px; border-radius: 1rem; background: var(--color-surface); }
-  .controls button { gap: .35rem; padding-inline: .75rem; }
-  .controls .transport { border-radius: 50%; margin-right: .25rem; }
-  .hold[aria-pressed=true], .chat-toggle[aria-expanded=true] { color: var(--color-accent); }
-  .controls .chat-toggle { margin-left: auto; }
-  .connection {
-    display: flex; gap: 8px; align-items: center; justify-content: center;
-    position: absolute; z-index: 15; left: 50%; transform: translateX(-50%); top: 20%;
-    width: max-content; max-width: 95%; padding: 12px; border-radius: .75rem;
-    background: var(--color-surface); font-size: .875rem; color: var(--color-accent);
-  }
+  .controls { gap: .5rem; padding: 4px; flex: none; }
+  .controls button { gap: .55rem; padding-inline: .7rem; font-size: 1rem; color: var(--color-ink); font-weight: 500; }
+  .controls .transport { border-radius: 50%; color: var(--color-bg); margin-right: .25rem; }
+  .seek { position: relative; }
+  .seek span { position: absolute; font-size: .75rem; font-weight: 650; letter-spacing: -.08em; }
+  .controls .hold { margin-left: auto; background: var(--color-surface-2); padding-inline: 1rem; }
+  .hold[aria-pressed=true], .change[aria-expanded=true], .chat-toggle[aria-expanded=true] { color: var(--color-accent); }
+  .change[aria-expanded=true] :global(svg:last-child) { transform: rotate(180deg); }
+  .connection { display: flex; gap: 8px; align-items: center; justify-content: center;
+    font-size: .875rem; color: var(--color-accent); }
 
   .top, .source, .controls { transition: opacity 180ms ease-out; }
   .room[data-idle=true] :is(.top, .source, .controls):not(:has(:focus-visible)) { opacity: 0; }
@@ -814,40 +830,49 @@
   .room[data-idle=true] .source:not(:has(:focus-visible)) input { pointer-events: none; }
 
   @media (min-width: 961px) {
-    .theater:not([data-full=true]) :global(.picture) { max-height: max(320px, calc(100dvh - 248px)); }
-    .theater:not([data-full=true]) .chat-dock { min-height: 470px; }
+    /* The screen can shrink for the manual notice or a player error.
+       Keep the toolbar, chat composer and timer inside the viewport. */
+    .room:not(:has(.notice)) { height: 100dvh; min-height: 610px; }
+    .theater:not([data-full=true]) { min-height: 470px; grid-template-rows: minmax(0, 1fr); }
+    .people { margin-right: 4rem; }
+  }
+  @media (max-width: 1170px) {
+    .controls .change span, .controls .change :global(svg:last-child) { display: none; }
   }
   @media (max-width: 960px) {
-    .room { gap: 10px; padding-top: calc(8px + var(--safe-top)); padding-bottom: calc(8px + var(--safe-bottom)); }
-    .top { gap: .7rem; }
-    .people { gap: .85rem; }
+    .room { gap: 8px; width: 100%; padding: calc(6px + var(--safe-top)) var(--safe-right) var(--safe-bottom) var(--safe-left); }
+    .top { gap: .7rem; padding-inline: 12px; }
+    .people { gap: 1rem; }
     .person { gap: 6px; max-width: 145px; }
-    .portrait { width: 30px; height: 30px; font-size: 1rem; }
-    .theater { flex: 1; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(255px, 1fr); gap: 10px; }
+    .portrait { width: 34px; height: 34px; font-size: 1.2rem; }
+    .theater { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(255px, 1fr); gap: 6px; }
     .theater[data-chat=false] { grid-template-rows: auto; }
-    .screen { gap: 8px; }
+    .screen { gap: 6px; justify-content: flex-start; }
+    .screen > p, .source { margin-inline: 12px; }
     .chat-dock { min-height: 255px; }
+    .chat-dock :global(.chat) { border-radius: 0; border-width: 1px 0 0; }
     .room:not(:has(.notice)) { height: var(--vvh, 100dvh); min-height: 0; }
     .source { gap: 6px; }
     .source .field { min-height: 48px; padding-left: 10px; gap: 7px; }
     .source .action { padding-inline: .8rem; }
     .sample { min-height: 48px; }
-    .controls { padding: 2px 4px; gap: 0; }
+    .controls { padding: 2px 8px; gap: 0; }
     .controls button { padding-inline: 8px; }
   }
   @media (max-width: 660px) {
     .top :global(.brand span), .invite span, .sample span, .hold span, .chat-toggle span { display: none; }
     .top { gap: 4px; }
     .invite, .sample { padding: 0; }
-    .portrait { background: none; width: auto; }
+    .invite { background: none; border: 0; }
     .person { max-width: 108px; }
     .controls .transport { margin-right: 0; }
-    .controls button { padding-inline: 6px; }
+    .controls button, .controls .hold { padding-inline: 0; }
     .source input::placeholder { font-size: .875rem; }
   }
-  @media (max-width: 365px) {
-    .controls button span { display: none; }
-    .controls button { padding: 0; }
+  @media (max-width: 360px) {
+    .controls { padding-inline: 4px; }
+    .people { gap: 8px; }
+    .person { max-width: 90px; }
   }
   @media (max-width: 960px) and (orientation: portrait) {
     :global(html[data-keyboard]) .room:has(.chat-dock:focus-within) {
@@ -866,7 +891,7 @@
     }
     :global(html[data-keyboard]) .screen :global(.stage),
     :global(html[data-keyboard]) .screen :global(.picture) { min-height: 0; }
-    :global(html[data-keyboard]) .screen :global(.player-note) { max-height: 30%; overflow: auto; }
+    :global(html[data-keyboard]) .screen :global(.feedback) { max-height: 30%; overflow: auto; }
   }
 
   /* Keep the player and companion chat in a single fullscreen element. */
@@ -879,46 +904,35 @@
   :global(body:has([data-full=true])) { overflow: hidden; }
   [data-full=true] .source { display: none; }
   [data-full=true] .screen { gap: 0; }
-  [data-full=true] .controls { border-radius: 0; background: #080808; }
-  [data-full=true] :global(.stage) { flex: 1; min-height: 0; align-items: stretch; }
+  [data-full=true] .controls { background: var(--color-bg); }
+  [data-full=true] :global(.stage) { flex: 1; min-height: 0; }
   [data-full=true] :global(.picture) { flex: 1; aspect-ratio: auto; min-height: 0; border: 0; border-radius: 0; }
   [data-full=true] :global(.chat) { border-radius: 0; }
-  [data-full=true] :global(.player-note) { overflow-y: auto; max-height: 42%; }
-  [data-full=true] :global(.player-note.side) { max-height: 100%; }
+  [data-full=true][data-source=external] :global(.external-notice) { padding-inline: 10px; }
+  [data-full=true][data-source=external] :global(.external-notice p) { display: none; }
   @media (max-width: 960px) and (orientation: portrait) {
     [data-full=true][data-chat=true] { grid-template-rows: minmax(0, 1fr) minmax(170px, 50%); }
     [data-full=true] .chat-dock { min-height: 0; }
   }
-  [data-overlay=true] { grid-template-columns: minmax(0, 1fr); }
-  [data-overlay=true] .controls {
-    position: absolute; top: 0; left: 0; right: 0; z-index: 12;
-    background: #08080be8; padding-block: 0;
-  }
-  /* Follow the visible area during a pinch or pan. Only the controls need side insets. */
-  .theater[data-overlay=true][data-source=youtube] {
+
+  /* Follow the visible viewport during Safari zoom and pan. The iframe stays
+     mounted and has its own area above the toolbar, beside the optional chat. */
+  .theater[data-overlay=true] {
     left: var(--vvl, 0px);
     right: auto;
     width: var(--vvw, 100%);
     padding-inline: 0;
+    grid-template-columns: minmax(0, 1fr);
   }
-  [data-overlay=true][data-source=youtube] .controls {
-    left: var(--safe-left); right: var(--safe-right);
+  .theater[data-overlay=true][data-chat=true] {
+    grid-template-columns: minmax(0, 1fr) clamp(244px, 31%, 344px);
+    padding-inline: var(--safe-left) var(--safe-right);
   }
-  [data-overlay=true][data-source=youtube] :global(.waiting),
-  [data-overlay=true][data-source=youtube] :global(.player-note) {
-    margin-inline: var(--safe-left) var(--safe-right);
-    max-width: calc(100% - var(--safe-left) - var(--safe-right));
-  }
-  [data-overlay=true][data-chat=true] .controls { display: none; }
-  [data-overlay=true][data-source=external] .controls { position: static; }
-  [data-full=true][data-source=external] :global(.external-notice) { padding-inline: 10px; }
-  [data-full=true][data-source=external] :global(.external-notice p) { display: none; }
-  [data-overlay=true] .chat-dock {
-    position: absolute; right: var(--safe-right); top: var(--safe-top); bottom: var(--safe-bottom);
-    width: min(345px, 55%); z-index: 21; min-height: 0;
-  }
-  [data-overlay=true] :global(.chat) { background: #19181cd9; }
-  [data-overlay=true] .controls .hold span { display: none; }
-  [data-overlay=true] :global(.waiting) { top: 48px; }
-  [data-overlay=true] :global(.player-note.side) { padding-top: 52px; }
+  [data-overlay=true] .controls { padding: 0 8px; gap: 0; }
+  [data-overlay=true][data-chat=false]:not([data-source=external]) .controls { margin-inline: var(--safe-left) var(--safe-right); }
+  [data-overlay=true] .controls .hold span, [data-overlay=true] .chat-toggle span { display: none; }
+  [data-overlay=true] .controls button { padding-inline: 0; }
+  [data-overlay=true] .chat-dock { min-height: 0; }
+  [data-overlay=true] :global(.chat) { border-left: 1px solid var(--color-border); }
+  [data-overlay=true][data-source=external][data-chat=false] .screen { margin-inline: var(--safe-left) var(--safe-right); }
 </style>
