@@ -1,8 +1,11 @@
+import { z } from 'zod';
 import multipart from '@fastify/multipart';
 import type { FastifyInstance } from 'fastify';
 import { stickerLimit } from '@watch-together/shared';
 import { stickerMime } from '../security/fileValidation.js';
 import type { RoomChat } from './chatHandlers.js';
+
+const stickerId = z.uuid();
 
 export async function registerStickerRoutes(app: FastifyInstance, chat: Pick<RoomChat, 'repo' | 'uploadRoom' | 'announceSticker'>) {
   await app.register(multipart, { limits: { files: 1, fields: 0, fileSize: stickerLimit + 1 } });
@@ -36,7 +39,9 @@ export async function registerStickerRoutes(app: FastifyInstance, chat: Pick<Roo
     const token = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? '';
     const room = chat.uploadRoom(token);
     if (!room) return reply.code(403).send({ error: 'Сначала войдите в комнату.' });
-    const sticker = chat.repo.sticker(room, request.params.id);
+    const id = stickerId.safeParse(request.params.id);
+    if (!id.success) return reply.code(400).send({ error: 'Некорректный код стикера.' });
+    const sticker = chat.repo.sticker(room, id.data);
     if (!sticker) return reply.code(404).send({ error: 'Стикер не найден.' });
     return reply.header('X-Content-Type-Options', 'nosniff')
       .header('Vary', 'Authorization')

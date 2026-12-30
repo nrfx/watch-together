@@ -11,14 +11,21 @@ import type { RoomManager } from './roomManager.js';
 
 export async function registerRoomRoutes(
   fastify: FastifyInstance,
-  deps: { repository: RoomRepository; manager: RoomManager },
+  deps: { repository: RoomRepository; manager: RoomManager; maxParticipantsDefault: number },
 ): Promise<void> {
+  const createSchema = createRoomSchema.extend({
+    maxParticipants: createRoomSchema.shape.maxParticipants.unwrap().default(deps.maxParticipantsDefault),
+  });
+
   fastify.get('/api/health', async () => {
     return { ok: true, node: process.version };
   });
 
-  fastify.post('/api/rooms', async (request, reply) => {
-    const parsed = createRoomSchema.safeParse(request.body ?? {});
+  fastify.post('/api/rooms', {
+    bodyLimit: 4096,
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
+    const parsed = createSchema.safeParse(request.body ?? {});
     if (!parsed.success) {
       return reply.status(400).send({
         ok: false,
@@ -66,6 +73,7 @@ export async function registerRoomRoutes(
   fastify.post(
     '/api/rooms/:roomId/verify',
     {
+      bodyLimit: 4096,
       config: {
         rateLimit: {
           max: 15,

@@ -1,6 +1,6 @@
 # Watch Together
 
-Приложение для синхронного просмотра видео вдвоём (ПК и телефон). Поддерживает прямые `.mp4`/`.webm`, HLS (`.m3u8`), YouTube, VK Видео и Rutube.
+Приложение для синхронного просмотра видео вдвоём (ПК и телефон). Поддерживает прямые `.mp4`/`.webm`, HLS (`.m3u8`), YouTube, VK Видео и Rutube. Для остальных сайтов есть [ручной режим](#manual).
 
 ## 1. Деплой на сервер (Docker + HTTPS)
 
@@ -43,6 +43,24 @@ CORS_ORIGIN=
 MAX_PARTICIPANTS_DEFAULT=2
 ```
 
+Для обычного запуска через Compose достаточно указать домен и свободный порт.
+Проверьте конфигурацию командой `docker compose --profile https config --quiet`.
+
+| Переменная | Назначение |
+| --- | --- |
+| `DOMAIN` | Домен для Caddy без схемы и пути |
+| `APP_PORT` | Порт на 127.0.0.1 для доступа с хоста, по умолчанию 3000 |
+| `HOST`, `PORT` | Интерфейс и порт Node.js. В контейнере закреплены 0.0.0.0 и 3000 |
+| `SQLITE_PATH` | Файл базы. Compose хранит его в томе `watch_together_data` по пути `/data/watch-together.sqlite` |
+| `WEB_DIST_DIR` | Каталог собранного сайта. По умолчанию `apps/web/dist`, в контейнере `/app/web-dist` |
+| `MAX_PARTICIPANTS_DEFAULT` | Вместимость от 2 до 10, если запрос создания комнаты не задал её явно. В форме пользователь выбирает число сам |
+| `CORS_ORIGIN` | Оставьте пустым для одного сайта. Дополнительные доверенные адреса указывайте через запятую со схемой и портом, без пути и завершающего слеша |
+| `TRUST_PROXY` | Доверять ближайшему обратному прокси. По умолчанию выключено, в Compose включено |
+
+Прокси должен передавать исходный `Host`, задавать `X-Forwarded-Proto` и добавлять
+адрес клиента в конец `X-Forwarded-For`. С включённым `TRUST_PROXY` не открывайте
+порт Node.js в интернет. Не добавляйте `.env` и копии базы в Git.
+
 ### Шаг 3. Запустите подходящий вариант
 
 #### Вариант А — порты `80` и `443` свободны (автоматический HTTPS через Caddy)
@@ -74,12 +92,10 @@ server {
 
     # ssl_certificate и ssl_certificate_key — как в остальных ваших сайтах
 
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-
     location / {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -111,6 +127,7 @@ watch.example.com {
 ```bash
 # Проверка здоровья приложения (локально на сервере)
 curl -fsS http://127.0.0.1:3000/api/health
+curl -fsSI https://watch.example.com/ | grep -Ei '^(content-security-policy|referrer-policy):'
 
 # Статус контейнеров и логи
 docker compose --profile https ps
@@ -123,26 +140,31 @@ docker compose --profile https up -d --build
 # Остановка (для Варианта Б уберите --profile https)
 docker compose --profile https down
 
-# Бэкап базы SQLite из Docker volume (безопасно через .backup или копию при остановленном app)
+# Резервная копия работающей SQLite, включая историю и загруженные стикеры
+umask 077
 mkdir -p backups
 docker compose exec -T app node -e "
   const Database = require('better-sqlite3');
   const db = new Database('/data/watch-together.sqlite', { readonly: true });
   db.backup('/tmp/wt-backup.sqlite').then(() => { db.close(); });
-" && docker compose cp app:/tmp/wt-backup.sqlite ./backups/watch-together-$(date +%F).sqlite \
+" && docker compose cp app:/tmp/wt-backup.sqlite ./backups/watch-together-$(date +%F-%H%M%S).sqlite \
   && docker compose exec -T app rm -f /tmp/wt-backup.sqlite
 ```
 
-(В Варианте Б просто опустите флаг `--profile https` во всех командах выше.)
+Замените домен и порт в командах своими. В варианте Б опустите флаг `--profile https`.
+Храните копию отдельно от сервера. Для восстановления остановите приложение,
+сохраните текущий том и восстановите копию в чистый том с правами пользователя
+`node`. Старые файлы `-wal` и `-shm` вместе с резервной копией не переносите.
+После запуска проверьте `/api/health`, историю комнаты и загруженные стикеры.
 
 ---
 
 ## 2. Локальная разработка
 
-Требуется **Node.js >= 26** и **pnpm**.
+Требуется **Node.js >= 26** и **pnpm 12.31.0**. После запуска откройте `http://localhost:5173`.
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
@@ -151,8 +173,8 @@ pnpm dev
 ```bash
 pnpm typecheck
 pnpm test
-pnpm build
-pnpm exec playwright test
+pnpm exec playwright install chromium
+pnpm test:e2e
 ```
 
 Для сбора диагностических логов синхронизации откройте комнату с параметром `?debug=1` (например, `https://watch.example.com/r/<код>?debug=1`).
@@ -198,3 +220,37 @@ pnpm exec playwright test
 Комнаты и чат требуют подключения. Service worker не кэширует запросы
 к `/api/` и `/socket.io/`, видео и сообщения. После обновления сервера
 закройте все вкладки приложения и откройте его заново, чтобы применить новую версию.
+
+<a id="manual"></a>
+
+## 6. Ручной режим
+
+1. Вставьте ссылку на страницу со сторонним плеером и нажмите «Загрузить».
+   Если сайт запретил встраивание, выберите «Открыть в новой вкладке».
+   Для HTTP и страниц самого приложения доступна только ссылка.
+2. Установите одинаковую позицию в обоих плеерах. Один участник нажимает
+   «Отсчёт 3–2–1». По сигналу «Старт!» каждый включает видео у себя.
+3. «Пауза» и «Продолжаем» останавливают и запускают общий таймер.
+   Эти сигналы сохраняются в чате. Управляйте самим видео вручную.
+   Кнопка с круговой стрелкой начинает новый отсчёт с нуля.
+4. После возврата в комнату таймер показывает время по часам сервера.
+   Если ушли все, таймер останавливается. Загрузите поддерживаемый источник,
+   чтобы вернуться к автоматической синхронизации.
+
+Сторонние HTTPS-страницы открываются в изолированном iframe. Приложение
+не извлекает и не проксирует видеопотоки. Встраивание может не работать,
+если сайту нужны авторизация, всплывающие окна или особые разрешения.
+
+## 7. Защита и ограничения
+
+Сервер отдаёт `Referrer-Policy: strict-origin-when-cross-origin`. CSP допускает
+скрипты самого приложения и API YouTube и VK. Для ручного режима разрешены
+HTTPS-фреймы. Встраивание самой комнаты в чужой сайт запрещено.
+
+Сервер проверяет заголовок Origin у POST-запросов и при подключении Socket.IO.
+С одного IP в минуту допускается до 120 обычных API-запросов. Отдельно
+ограничены создание комнат (20), проверка пароля через HTTP (15), загрузка
+стикеров (12), подключения Socket.IO (90) и попытки входа по паролю через
+Socket.IO (15). На одно соединение разрешено до 150 событий за 5 секунд,
+из них до 30 команд управления. Повторное подключение не сбрасывает лимиты
+по IP. При ответе HTTP 429 подождите минуту.

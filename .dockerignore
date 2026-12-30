@@ -15,3 +15,9 @@ coverage
 docs
 .agents
 README.md
+**/.env*
+**/data
+**/*.sqlite*
+**/*.pem
+**/*.key
+backups

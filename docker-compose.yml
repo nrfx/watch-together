@@ -17,7 +17,7 @@ services:
       - watch_together_data:/data
 
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     profiles: ["https"]
     restart: unless-stopped
     depends_on:

@@ -2,22 +2,18 @@ FROM node:26-alpine AS builder
 
 WORKDIR /app
 
-RUN npm install -g pnpm@12.31.0
+ARG NODE_EXTRA_CA_CERTS
+RUN --mount=type=secret,id=npm_ca npm install -g pnpm@12.31.0
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
-COPY packages/shared/package.json packages/shared/
-COPY apps/server/package.json apps/server/
-COPY apps/web/package.json apps/web/
-
-RUN pnpm install --frozen-lockfile
-
-COPY packages/shared packages/shared
-COPY apps/server apps/server
-COPY apps/web apps/web
-
-RUN pnpm build
-
-RUN pnpm --filter @watch-together/server deploy --prod --legacy /prod/server \
+RUN --mount=type=bind,target=/src \
+    --mount=type=secret,id=npm_ca \
+    --mount=type=cache,id=watch-together-pnpm,target=/pnpm/store \
+    cp /src/package.json /src/pnpm-lock.yaml /src/pnpm-workspace.yaml /src/tsconfig.base.json ./ \
+  && cp -R /src/apps /src/packages ./ \
+  && pnpm install --store-dir=/pnpm/store --frozen-lockfile \
+  && pnpm build \
+  && pnpm --filter @watch-together/server deploy --store-dir=/pnpm/store --prod --legacy /prod/server \
+  && cp -r /app/apps/web/dist /prod/server/web-dist \
   && rm -rf /prod/server/dist \
   && cp -r /app/apps/server/dist /prod/server/dist \
   && if [ -d /prod/server/node_modules/@watch-together/shared ]; then \
@@ -38,7 +34,6 @@ ENV NODE_ENV=production \
 RUN mkdir -p /data && chown -R node:node /data /app
 
 COPY --from=builder --chown=node:node /prod/server /app
-COPY --from=builder --chown=node:node /app/apps/web/dist /app/web-dist
 
 USER node
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { parseVideoUrl } from './parseVideoUrl.js';
 
-const SAFE_RELATIVE_MEDIA_PATH = /^\/[A-Za-z0-9._\-/]+\.(mp4|webm|m3u8)(\?[A-Za-z0-9=&._%-]*)?$/i;
+const SAFE_RELATIVE_MEDIA_PATH = /^\/(?!\/)[A-Za-z0-9._\-/]+\.(mp4|webm|m3u8)(\?[A-Za-z0-9=&._%-]*)?$/i;
 
 function isSafeHttpOrRelativeUrl(value: string): boolean {
   if (SAFE_RELATIVE_MEDIA_PATH.test(value) && !value.includes('..')) {
@@ -115,6 +116,11 @@ const baseSeqSchema = z.number().int().min(0);
 
 export const syncCommandSchema = z.discriminatedUnion('type', [
   z.object({
+    type: z.literal('manual'),
+    action: z.enum(['start', 'pause', 'resume']),
+    baseSeq: baseSeqSchema,
+  }),
+  z.object({
     type: z.literal('play'),
     baseSeq: baseSeqSchema,
     positionSec: positionSecSchema.optional(),
@@ -132,7 +138,15 @@ export const syncCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('load'),
     baseSeq: baseSeqSchema,
-    source: videoSourceSchema,
+    // Never let an untrusted client choose the URL for an unsandboxed provider iframe.
+    source: videoSourceSchema.transform((input, ctx) => {
+      const parsed = parseVideoUrl(input.originalInput);
+      if (!parsed.ok || parsed.source.kind !== input.kind || parsed.source.url !== input.url) {
+        ctx.addIssue({ code: 'custom', message: 'Источник не соответствует ссылке.' });
+        return z.NEVER;
+      }
+      return parsed.source;
+    }).pipe(videoSourceSchema),
   }),
   z.object({
     type: z.literal('rate'),

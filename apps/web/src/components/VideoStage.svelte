@@ -3,6 +3,7 @@
   import type { Participant, VideoSourceKind } from '@watch-together/shared';
   import type { PlayerError } from '../lib/players/types';
 
+  import { externalPage } from '../lib/players/externalAdapter';
   import ReactionOverlay from '../lib/chat/ReactionOverlay.svelte';
   import type { RoomSocket } from '../lib/socket/roomSocket';
 
@@ -46,11 +47,7 @@
     sourceKind === 'youtube' || sourceKind === 'vk' || sourceKind === 'rutube',
   );
   let isExternal = $derived(sourceKind === 'external');
-  let safeExternalUrl = $derived(
-    sourceUrl && (sourceUrl.startsWith('https://') || sourceUrl.startsWith('http://'))
-      ? sourceUrl
-      : null,
-  );
+  const page = $derived(isExternal ? externalPage(sourceUrl, window.location.origin) : null);
 
   function formatWaitingReason(p: Participant): string {
     if (p.waitingReasons.ad) return 'реклама';
@@ -60,6 +57,24 @@
   }
 </script>
 
+{#if isExternal}
+  <div class="external-notice" data-testid="external-notice">
+    <div class="min-w-0">
+      <strong>Ручной режим · без автосинхронизации</strong>
+      <p>Включайте видео сами по сигналу. Если сайт не открылся, используйте ссылку.</p>
+    </div>
+    {#if page}
+      <a href={page.href} target="_blank" rel="noopener noreferrer" class="tool"
+        aria-label="Открыть в новой вкладке" title={'Открыть в новой вкладке · ' + page.host}>
+        <span class="min-w-0">
+          <span class="block">Открыть в новой вкладке</span>
+          <span class="block truncate text-xs text-muted">{page.host}</span>
+        </span>
+        <ExternalLink class="shrink-0" size={18}/>
+      </a>
+    {/if}
+  </div>
+{/if}
 <div class="stage flex flex-col gap-3 md:flex-row md:items-start">
   <div class="picture relative aspect-video w-full min-w-0 overflow-hidden md:flex-1 rounded-2xl border border-border bg-black">
     <ReactionOverlay {socket} />
@@ -87,29 +102,17 @@
           <span class="star tiny"><Sparkle size={12} fill="currentColor"/></span>
         </div>
         <h1>Что смотрим?</h1>
-        <p>Вставьте ссылку на YouTube, VK Видео, Rutube или видео в формате MP4, WebM или HLS.</p>
+        <p>Вставьте ссылку на YouTube, VK Видео, Rutube MP4, WebM или HLS. Для других сайтов доступен ручной режим.</p>
       </div>
     {:else if isExternal}
-      <div
-        data-testid="external-notice"
-        class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface/95 p-6 text-center"
-      >
-        <p class="text-base font-medium text-ink">Внешний сайт без автосинхронизации</p>
-        <p class="max-w-md text-sm text-muted">
-          Автоматическое управление этим плеером невозможно. Откройте ссылку и договоритесь о старте в чате.
-        </p>
-        {#if safeExternalUrl}
-          <a
-            href={safeExternalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="flex min-h-11 items-center gap-2 rounded-xl bg-accent px-5 text-sm font-medium text-bg hover:bg-accent-hover"
-          >
-            <ExternalLink size={16} />
-            Открыть в новой вкладке
-          </a>
-        {/if}
-      </div>
+      {#if page?.canEmbed}
+        <iframe src={page.href} title={'Внешний сайт ' + page.host}
+          data-testid="manual-frame" class="h-full w-full border-0"
+          sandbox="allow-scripts allow-same-origin allow-presentation"
+          referrerpolicy="no-referrer"></iframe>
+      {:else}
+        <div class="empty text-sm text-muted">Эту страницу можно открыть только в новой вкладке.</div>
+      {/if}
     {:else if !joinedPlayback}
       <div class="join absolute inset-0 flex flex-col items-center justify-center bg-black/75 p-4 text-center">
         <button
@@ -165,7 +168,7 @@
       </div>
     {/if}
 
-    {#if error}
+    {#if error && !isExternal}
       <div
         role="alert"
         data-testid="player-error"
@@ -235,6 +238,14 @@
 {/if}
 
 <style>
+  .external-notice { display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; font-size: .875rem; padding-inline: 4px; }
+  .external-notice p { font-size: .8125rem; color: var(--color-muted); }
+  .external-notice a { width: min(230px, 42%); flex-shrink: 0; text-align: left; color: var(--color-accent); }
+  @media (max-width: 660px) {
+    .external-notice { flex-wrap: wrap; gap: 0; font-size: .8125rem; }
+    .external-notice a { width: 100%; padding: 0; justify-content: start; }
+  }
   /* Keep the side bars outside YouTube. Size against the actual picture area,
      which changes with the Safari toolbars, safe areas and player notices. */
   :global([data-overlay=true][data-source=youtube]) .picture { container-type: size; }

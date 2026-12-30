@@ -6,7 +6,7 @@ export type ParseVideoUrlResult =
 
 const MAX_START_SEC = 86_400 * 7;
 const RELATIVE_MEDIA_REGEX =
-  /^\/[A-Za-z0-9._\-/]+\.(mp4|webm|m3u8)(\?[A-Za-z0-9=&._%-]*)?$/i;
+  /^\/(?!\/)[A-Za-z0-9._\-/]+\.(mp4|webm|m3u8)(\?[A-Za-z0-9=&._%-]*)?$/i;
 const IFRAME_TAG_REGEX = /<iframe\b[^>]*>/i;
 const IFRAME_SRC_REGEX = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i;
 const YOUTUBE_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
@@ -302,6 +302,7 @@ export function parseVideoUrl(input: string): ParseVideoUrlResult {
     return { ok: false, error: 'Вставьте ссылку на видео или код <iframe>.' };
   }
 
+  if (trimmed.length > 4096) return { ok: false, error: 'Слишком длинная ссылка или код вставки.' };
   const extracted = extractUrlFromInput(trimmed);
   if (!extracted.ok) {
     return extracted;
@@ -342,6 +343,9 @@ export function parseVideoUrl(input: string): ParseVideoUrlResult {
     };
   }
 
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Уберите логин и пароль из ссылки.' };
+  }
   const directKind = classifyExtension(parsed.pathname);
   if (directKind) {
     return {

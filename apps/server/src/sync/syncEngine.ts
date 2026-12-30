@@ -1,12 +1,13 @@
 import {
   computeTargetPosition,
+  manualCountdownMs,
   type RoomState,
   type SyncCommand,
 } from '@watch-together/shared';
 
 export type SyncCommandResult =
   | { ok: true; state: RoomState; reason: string }
-  | { ok: false; code: 'STALE_SEQ' | 'NO_SOURCE'; message: string };
+  | { ok: false; code: 'STALE_SEQ' | 'NO_SOURCE' | 'VALIDATION_ERROR'; message: string };
 
 export function createInitialRoomState(serverNowMs: number): RoomState {
   return {
@@ -59,6 +60,29 @@ export function applySyncCommand(
   }
 
   const currentPos = computeTargetPosition(state, serverNowMs);
+
+  // A future server anchor gives every participant the same start instant,
+  // including clients that reconnect during the countdown.
+  if (command.type === 'manual') {
+    const { action } = command;
+    if (state.source.kind !== 'external' ||
+        (action === 'pause' && !state.playing) ||
+        (action === 'resume' && (state.playing || !state.manualAction))) {
+      return { ok: false, code: 'VALIDATION_ERROR', message: 'Сигнал недоступен в этом режиме.' };
+    }
+    return {
+      ok: true, reason: 'manual_' + action,
+      state: {
+        ...state, seq: state.seq + 1, manualAction: action,
+        playing: action !== 'pause',
+        anchorPositionSec: action === 'start' ? 0 : currentPos,
+        anchorServerMs: serverNowMs + (action === 'start' ? manualCountdownMs : 0),
+      },
+    };
+  }
+  if (state.source.kind === 'external') {
+    return { ok: false, code: 'VALIDATION_ERROR', message: 'Для этой страницы доступен только ручной режим.' };
+  }
 
   switch (command.type) {
     case 'play': {

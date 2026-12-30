@@ -6,6 +6,10 @@ import tailwindcss from '@tailwindcss/vite';
 const apiTarget = `http://127.0.0.1:${process.env.PORT || '3000'}`;
 
 export default defineConfig({
+  build: {
+    // Serve even small font subsets as local files under CSP font-src 'self'.
+    assetsInlineLimit: file => file.endsWith('.woff2') ? false : undefined,
+  },
   plugins: [
     svelte(),
     tailwindcss(),
@@ -30,7 +34,7 @@ export default defineConfig({
       },
       workbox: {
         // Cache only the app shell. Room state, uploads, chat and streams stay online.
-        globPatterns: ['index.html', 'registerSW.js', 'assets/index-*.{js,css}', 'assets/onest-{cyrillic,latin}-wght-*.woff2', 'icons/*.{png,svg}', 'movie-night.webp'],
+        globPatterns: ['index.html', 'registerSW.js', 'assets/index-*.{js,css}', 'assets/onest-{cyrillic,extra,latin}-wght-*.woff2', 'icons/*.{png,svg}', 'movie-night.webp'],
         navigateFallbackAllowlist: [/^\/(?:r\/[A-Za-z0-9_-]+\/?)?(?:\?.*)?$/],
         navigateFallbackDenylist: [/^\/(?:api|socket\.io)(?:\/|\?|$)/],
         cleanupOutdatedCaches: true,

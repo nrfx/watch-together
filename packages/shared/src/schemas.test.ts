@@ -1,3 +1,4 @@
+import { parseVideoUrl } from './parseVideoUrl.js';
 import { describe, expect, it } from 'vitest';
 import {
   createRoomSchema,
@@ -71,5 +72,34 @@ describe('Zod v4 shared schemas', () => {
       syncCommandSchema.safeParse({ type: 'rate', baseSeq: 1, rate: 10 })
         .success,
     ).toBe(false);
+  });
+});
+
+it('accepts only known manual actions and canonical player sources', () => {
+  const action = { type: 'manual', action: 'start', baseSeq: 0 };
+  expect(syncCommandSchema.safeParse(action).success).toBe(true);
+  expect(syncCommandSchema.safeParse({ ...action, action: 'unknown' }).success).toBe(false);
+  for (const url of ['https://example.org/movie', 'https://name:password@example.org/video', '/test-video.mp4']) {
+    const source = { kind: 'external', url, originalInput: url };
+    const load = (fields: object) => syncCommandSchema.safeParse({ type: 'load', baseSeq: 0, source: { ...source, ...fields } });
+    expect(load({}).success).toBe(url === 'https://example.org/movie');
+    expect(load({ kind:'vk', embedUrl: 'https://example.org/video' }).success).toBe(false);
+  }
+});
+
+it('rebuilds provider iframe URLs from the original link on the server', () => {
+  const link = 'https://www.youtube.com/watch?v=abcdefghijk';
+  const parsed = parseVideoUrl(link);
+  if (!parsed.ok) throw Error(parsed.error);
+  const command = syncCommandSchema.parse({
+    type: 'load', baseSeq: 0,
+    source: { ...parsed.source, embedUrl: 'https://example.org/other' },
+  });
+  expect(command).toMatchObject({ type: 'load', source: parsed.source });
+});
+
+it('normalizes protocol-relative media to HTTPS instead of treating it as local', () => {
+  expect(parseVideoUrl('//example.org/a.mp4')).toMatchObject({
+    ok: true, source: { kind: 'html5', url: 'https://example.org/a.mp4' },
   });
 });

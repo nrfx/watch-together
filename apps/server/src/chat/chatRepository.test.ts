@@ -6,7 +6,7 @@ import { openSqliteDatabase } from '../db/sqlite.js';
 import { RoomRepository } from '../rooms/roomRepository.js';
 import { createInitialRoomState } from '../sync/syncEngine.js';
 import { ChatRepository } from './chatRepository.js';
-import { rateLimit } from './chatHandlers.js';
+import { rateLimit } from '../security/rateLimit.js';
 
 describe('room chat', () => {
   let db: ReturnType<typeof openSqliteDatabase>;

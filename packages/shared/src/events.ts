@@ -31,6 +31,7 @@ export type RoomJoinAck =
         | 'VALIDATION_ERROR'
         | 'NOT_FOUND'
         | 'WRONG_PASSWORD'
+        | 'RATE_LIMIT'
         | 'ROOM_FULL';
       message: string;
     };
@@ -39,7 +40,7 @@ export type SyncCommandAck =
   | { ok: true; state: RoomState; serverNowMs: number }
   | {
       ok: false;
-      code: 'VALIDATION_ERROR' | 'NOT_IN_ROOM' | 'STALE_SEQ' | 'NO_SOURCE';
+      code: 'VALIDATION_ERROR' | 'NOT_IN_ROOM' | 'STALE_SEQ' | 'NO_SOURCE' | 'RATE_LIMIT';
       message: string;
       state?: RoomState;
       serverNowMs?: number;

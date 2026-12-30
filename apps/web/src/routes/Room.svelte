@@ -4,11 +4,13 @@
     Check, CircleAlert, Copy, Film, Hand, Link2, LockKeyhole, Maximize, MessageCircle,
     Minimize, Pause, Play, RotateCcw, RotateCw, WifiOff, X,
   } from '@lucide/svelte';
+  import ManualSyncBar from '../components/ManualSyncBar.svelte';
   import Brand from '../components/Brand.svelte';
   import { Cinema } from '../lib/mobile/fullscreen.svelte';
   import { followViewport } from '../lib/mobile/visualViewport';
   import {
     parseVideoUrl,
+    type ManualAction,
     type Participant,
     type ParticipantStatus,
     type RoomState,
@@ -64,8 +66,9 @@
   let theater = $state<HTMLElement>();
   let idle = $state(false);
   let idleTimer: ReturnType<typeof setTimeout>;
-  const cinema = new Cinema(() => joinedPlayback && Boolean(roomState?.source));
-  const playing = $derived(joinedPlayback && roomState?.playing && !autoplayBlocked &&
+  const manual = $derived(roomState?.source?.kind === 'external');
+  const cinema = new Cinema(() => (joinedPlayback || manual) && Boolean(roomState?.source));
+  const playing = $derived(!manual && joinedPlayback && roomState?.playing && !autoplayBlocked &&
     !playerError && connected && !roomState.waitingFor.length);
   const canPlay = $derived(connected && joinedPlayback && Boolean(roomState?.source));
 
@@ -215,6 +218,9 @@
           diagnostics?.recordCommandSent(cmd);
           socket?.emit('sync:command', cmd, (res) => {
             diagnostics?.recordCommandAck(cmd, res);
+            if (!res.ok && (res.code === 'VALIDATION_ERROR' || res.code === 'RATE_LIMIT')) {
+              sourceError = res.message;
+            }
             if (!res.ok && res.state) {
               roomState = res.state;
               void controller?.applyRoomState(res.state);
@@ -519,6 +525,14 @@
     await controller?.retryPlay();
   }
 
+  function sendManual(action: ManualAction) {
+    if (!manual || !roomState || !socket?.connected || !clockSynced) return;
+    sourceError = '';
+    socket.emit('sync:command', { type: 'manual', action, baseSeq: roomState.seq }, res => {
+      if (!res.ok) sourceError = res.message;
+    });
+  }
+
   function handleTogglePlay(): void {
     if (!roomState?.source) return;
     if (roomState.playing) {
@@ -698,23 +712,28 @@
         />
 
         <div class="controls" role="group" aria-label="Управление просмотром">
-          <button type="button" onclick={handleTogglePlay} disabled={!canPlay}
-            aria-label={roomState?.playing ? 'Пауза' : 'Воспроизвести'} data-testid="toggle-play-btn" class="action transport">
-            {#if roomState?.playing}<Pause size={18} fill="currentColor"/>{:else}<Play size={18} fill="currentColor"/>{/if}
-          </button>
-          <button onclick={() => handleSeekBy(-10)} disabled={!canPlay}
-            data-testid="seek-back-btn" aria-label="Назад на 10 секунд" class="tool">
-            <RotateCcw size={18}/><span>10</span>
-          </button>
-          <button onclick={() => handleSeekBy(10)} disabled={!canPlay}
-            data-testid="seek-forward-btn" aria-label="Вперёд на 10 секунд" class="tool">
-            <RotateCw size={18}/><span>10</span>
-          </button>
-          <button onclick={handleToggleHold} disabled={!roomState?.source || !connected}
-            data-testid="hold-btn" class="tool hold" aria-pressed={holding}
-            aria-label={holding ? 'Снять ожидание' : 'Подожди меня'}>
-            <Hand size={18}/><span>{holding ? 'Снять ожидание' : 'Подожди меня'}</span>
-          </button>
+          {#if manual && roomState}
+            <ManualSyncBar room={roomState} serverNow={() => clockSync?.serverNowMs() ?? Date.now()}
+              disabled={!connected || !uploadToken || !clockSynced} send={sendManual} />
+          {:else}
+            <button type="button" onclick={handleTogglePlay} disabled={!canPlay}
+              aria-label={roomState?.playing ? 'Пауза' : 'Воспроизвести'} data-testid="toggle-play-btn" class="action transport">
+              {#if roomState?.playing}<Pause size={18} fill="currentColor"/>{:else}<Play size={18} fill="currentColor"/>{/if}
+            </button>
+            <button onclick={() => handleSeekBy(-10)} disabled={!canPlay}
+              data-testid="seek-back-btn" aria-label="Назад на 10 секунд" class="tool">
+              <RotateCcw size={18}/><span>10</span>
+            </button>
+            <button onclick={() => handleSeekBy(10)} disabled={!canPlay}
+              data-testid="seek-forward-btn" aria-label="Вперёд на 10 секунд" class="tool">
+              <RotateCw size={18}/><span>10</span>
+            </button>
+            <button onclick={handleToggleHold} disabled={!roomState?.source || !connected}
+              data-testid="hold-btn" class="tool hold" aria-pressed={holding}
+              aria-label={holding ? 'Снять ожидание' : 'Подожди меня'}>
+              <Hand size={18}/><span>{holding ? 'Снять ожидание' : 'Подожди меня'}</span>
+            </button>
+          {/if}
           {#if debugYoutube}
             <span class="text-xs text-muted" data-testid="youtube-layout">16:9</span>
           {/if}
@@ -891,6 +910,9 @@
     max-width: calc(100% - var(--safe-left) - var(--safe-right));
   }
   [data-overlay=true][data-chat=true] .controls { display: none; }
+  [data-overlay=true][data-source=external] .controls { position: static; }
+  [data-full=true][data-source=external] :global(.external-notice) { padding-inline: 10px; }
+  [data-full=true][data-source=external] :global(.external-notice p) { display: none; }
   [data-overlay=true] .chat-dock {
     position: absolute; right: var(--safe-right); top: var(--safe-top); bottom: var(--safe-bottom);
     width: min(345px, 55%); z-index: 21; min-height: 0;

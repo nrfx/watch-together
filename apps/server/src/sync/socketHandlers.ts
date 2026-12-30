@@ -1,3 +1,5 @@
+import type { IncomingMessage } from 'node:http';
+import { rateLimit } from '../security/rateLimit.js';
 import type { RoomChat } from '../chat/chatHandlers.js';
 import type { Server, Socket } from 'socket.io';
 import {
@@ -23,6 +25,7 @@ export function registerSocketHandlers(
   io: Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>,
   manager: RoomManager,
   chat: RoomChat,
+  allowPassword: (request: IncomingMessage) => boolean,
 ): void {
   io.on(
     'connection',
@@ -34,6 +37,20 @@ export function registerSocketHandlers(
         SocketData
       >,
     ) => {
+      const allowEvent = rateLimit(150, 5000);
+      const allowCommand = rateLimit(30, 5000);
+      const allowJoin = rateLimit(8, 10000);
+      const limited = { ok: false as const, code: 'RATE_LIMIT' as const, message: 'Слишком часто. Повторите позже.' };
+      socket.use(([event, ...args], next) => {
+        if (!allowEvent()) {
+          socket.disconnect(true);
+          return;
+        }
+        if (event === 'sync:requestState' || event === 'sync:continueWithoutWaiting') {
+          if (args.length) return;
+        }
+        next();
+      });
       const authorizeUpload = chat.bind(socket);
       socket.on('sync:ping', (payload, ack) => {
         const parsed = syncPingSchema.safeParse(payload);
@@ -46,6 +63,7 @@ export function registerSocketHandlers(
 
       socket.on('room:join', async (payload, ack) => {
         if (typeof ack !== 'function') return;
+        if (!allowJoin()) return ack(limited);
         const parsed = roomJoinSchema.safeParse(payload);
         if (!parsed.success) {
           ack({
@@ -68,6 +86,7 @@ export function registerSocketHandlers(
         }
 
         if (record.passwordHash) {
+          if (!allowPassword(socket.request)) return ack(limited);
           const valid = password
             ? await verifyPassword(password, record.passwordHash)
             : false;
@@ -137,6 +156,8 @@ export function registerSocketHandlers(
       });
 
       socket.on('sync:command', (payload, ack) => {
+        if (ack !== undefined && typeof ack !== 'function') return;
+        if (!allowCommand()) return ack?.(limited);
         const roomId = socket.data.roomId;
         const clientId = socket.data.clientId;
         if (!roomId || !clientId) {

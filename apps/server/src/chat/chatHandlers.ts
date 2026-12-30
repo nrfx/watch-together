@@ -1,3 +1,5 @@
+import { rateLimit } from '../security/rateLimit.js';
+import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import {
@@ -10,16 +12,6 @@ import type { ChatRepository } from './chatRepository.js';
 type SocketData = { roomId?: string; clientId?: string };
 type RoomServer = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 type RoomSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
-
-export function rateLimit(count: number, interval: number) {
-  const times: number[] = [];
-  return (now = Date.now()) => {
-    while (times.length && times[0] <= now - interval) times.shift();
-    if (times.length >= count) return false;
-    times.push(now);
-    return true;
-  };
-}
 
 export class RoomChat {
   private uploads = new Map<string, string>();
@@ -44,7 +36,9 @@ export class RoomChat {
       pause: 'пауза',
       seek: 'перемотка',
     };
-    let body = descriptions[command.type];
+    let body = command.type === 'manual'
+      ? { start: 'Отсчёт 3–2–1', pause: 'Пауза', resume: 'Продолжаем' }[command.action]
+      : descriptions[command.type];
     if (command.type === 'seek') {
       const seconds = Math.floor(command.positionSec);
       body += ' на ' + Math.floor(seconds / 60) + '∶' + String(seconds % 60).padStart(2, '0');
@@ -97,7 +91,7 @@ export class RoomChat {
       if (ids.length) this.io.to(current.room).emit('chat:delivered', ids);
     });
     socket.on('chat:typing', active => {
-      if (typeof active !== 'boolean' || !typing()) return;
+      if (!z.boolean().safeParse(active).success || !typing()) return;
       const current = member();
       if (!current) return;
       const { id, name } = current.sender;

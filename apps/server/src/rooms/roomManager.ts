@@ -319,7 +319,7 @@ export class RoomManager {
       return { stateChanged: false, state: null, participants: [] };
     }
     const participant = room.participants.get(clientId);
-    if (!participant || !participant.connected) {
+    if (!participant || !participant.connected || room.state.source?.kind === 'external') {
       return {
         stateChanged: false,
         state: room.state,

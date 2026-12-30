@@ -41,7 +41,10 @@ export type Participant = {
   waitingReasons: WaitingReasons;
 };
 
+export type ManualAction = 'start' | 'pause' | 'resume';
+
 export type RoomState = {
+  manualAction?: ManualAction;
   seq: number;
   source: VideoSource | null;
   playing: boolean;
@@ -52,6 +55,7 @@ export type RoomState = {
 };
 
 export type SyncCommand =
+  | { type: 'manual'; action: ManualAction; baseSeq: number }
   | { type: 'play'; baseSeq: number; positionSec?: number }
   | { type: 'pause'; baseSeq: number; positionSec?: number }
   | { type: 'seek'; baseSeq: number; positionSec: number }

@@ -49,6 +49,13 @@ describe('sticker routes', () => {
     expect((await upload(Buffer.alloc(stickerLimit * 2))).statusCode).toBe(413);
   });
 
+  it('rejects invalid sticker IDs before querying storage', async () => {
+    const response = await app.inject({
+      url: '/api/stickers/invalid', headers: { authorization: 'Bearer first' },
+    });
+    expect(response.statusCode).toBe(400);
+  });
+
   it('serves verified WebP only in the uploading room with the detected MIME type', async () => {
     const bytes = await sharp({ create: { width: 4, height: 4, channels: 4, background: 'red' } })
       .webp().toBuffer();

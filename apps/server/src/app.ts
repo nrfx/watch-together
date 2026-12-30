@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
-import cors from '@fastify/cors';
-import helmet from '@fastify/helmet';
-import rateLimit from '@fastify/rate-limit';
+import { registerHeaders, acceptsOrigin } from './security/headers.js';
+import { registerLimits, ipLimit } from './security/rateLimit.js';
 import fastifyStatic from '@fastify/static';
 import { Server } from 'socket.io';
 import type {
@@ -22,38 +21,21 @@ import { registerStickerRoutes } from './chat/stickerRoutes.js';
 import { registerSocketHandlers } from './sync/socketHandlers.js';
 
 export async function buildApp(config: ServerConfig) {
-  const fastify = Fastify({ logger: true, trustProxy: config.trustProxy });
-
-  await fastify.register(helmet, {
-    // Full CSP for YouTube/VK/Rutube is finalized in Stage 5; Stage 1 immediately enforces
-    // Referrer-Policy: strict-origin-when-cross-origin (required for YouTube Error 153)
-    // without breaking plain HTTP LAN testing on phones via upgrade-insecure-requests.
-    contentSecurityPolicy: false,
-    crossOriginEmbedderPolicy: false,
-    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  const fastify = Fastify({
+    logger: true,
+    trustProxy: config.trustProxy ? (_address: string, hop: number) => hop === 0 : false,
   });
-
-  await fastify.register(cors, {
-    origin: config.corsOrigin ? config.corsOrigin.split(',').map((s) => s.trim()) : true,
-  });
-
-  // A service worker installs the entire shell in one burst. Keep the same
-  // per-IP limit for each static file without consuming the shared API quota.
-  fastify.addHook('onRoute', route => {
-    if (route.config && 'file' in route.config) route.config.rateLimit = {};
-  });
-  await fastify.register(rateLimit, {
-    max: 120,
-    timeWindow: '1 minute',
-  });
+  const origins = await registerHeaders(fastify, config);
+  await registerLimits(fastify);
 
   const db = openSqliteDatabase(config.sqlitePath);
   runMigrations(db);
   const repository = new RoomRepository(db);
   const manager = new RoomManager(repository);
 
-  await registerRoomRoutes(fastify, { repository, manager });
+  await registerRoomRoutes(fastify, { repository, manager, maxParticipantsDefault: config.maxParticipantsDefault });
 
+  const allowHandshake = ipLimit(90, config.trustProxy);
   const io = new Server<
     ClientToServerEvents,
     ServerToClientEvents,
@@ -61,14 +43,17 @@ export async function buildApp(config: ServerConfig) {
     { roomId?: string; clientId?: string }
   >(fastify.server, {
     path: '/socket.io',
-    cors: {
-      origin: config.corsOrigin ? config.corsOrigin.split(',').map((s) => s.trim()) : true,
+    cors: { origin: origins },
+    maxHttpBufferSize: 64 * 1024,
+    allowRequest(request, accept) {
+      const allowed = acceptsOrigin(request, origins, config.trustProxy) && allowHandshake(request);
+      accept(null, allowed);
     },
   });
 
   const chat = new RoomChat(io, manager, new ChatRepository(db));
   await registerStickerRoutes(fastify, chat);
-  registerSocketHandlers(io, manager, chat);
+  registerSocketHandlers(io, manager, chat, ipLimit(15, config.trustProxy));
 
   const webDistExists = fs.existsSync(path.join(config.webDistDir, 'index.html'));
   if (webDistExists) {
